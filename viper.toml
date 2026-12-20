@@ -1,0 +1,28 @@
+# Default configuration for Voice Lines & Speech Player (viper_speech_player)
+# Place as mods/viper_speech_player.toml or edit via the VIper Launcher Installed Mods tab.
+
+[mod]
+# Quick-play category id:
+# greet | farewell | thanks | taunt | rant | shock | combat | police | driving | reactions | pain
+quick_category = "greet"
+
+# Speech style preset:
+# force | standard | shouted | frontend | normal_clear | interrupt | interrupt_shouted | megaphone
+speech_style = "force"
+
+# Voice override:
+# auto (uses the current player ped's own voice: Jason, Lucia, or any NPC)
+# jason | lucia | or any custom RAGE voice bank name (e.g. "jason_01")
+voice_override = "auto"
+
+# Allow repeating the same speech line back-to-back without cooldown
+allow_repeat = true
+
+# When voice_override = "auto", only show lines supported by the current ped's voice
+only_supported = false
+
+# Pain vocalization intensity (10..=100) for the Pain & Effort category
+pain_intensity = 50
+
+# Show subtle on-screen notifications when triggering speech lines
+notifications = true

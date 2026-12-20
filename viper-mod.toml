@@ -1,0 +1,8 @@
+# VIper Mod Marketplace metadata. Version comes from Cargo.toml.
+id = "speech-player"
+dll = "viper_speech_player.dll"
+name = "Voice Lines & Speech Player"
+description = "Play 135+ categorized character voice lines, ambient speech, and vocalizations as Jason, Lucia, or any NPC ped. Features 11 categories (Greet & Social, Farewell & Dismiss, Thanks & Compliment, Taunt & Insult, Rant & Angry, Shock & Panic, Combat & Shootout, Police & Wanted, Driving & Road Rage, Reactions & Ambient, Pain & Effort), live per-ped voice availability detection, instant Play Speech / Play Random / Stop Speech buttons, 8 speech style presets (Force Normal, Standard, Force Shouted, Frontend, Interrupt, Megaphone, etc.), optional voice bank override (Auto / Jason / Lucia / custom), searchable menu, rebindable hotkeys, and custom Launcher settings UI."
+license = "GPL-3.0-or-later"
+abi = 2
+ui = "viper_speech_player.ui.html"

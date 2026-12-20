@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Voice Lines &amp; Speech Player Settings</title>
+<style>
+  :root {
+    --bg: transparent;
+    --card: rgba(255, 255, 255, 0.045);
+    --border: rgba(255, 255, 255, 0.11);
+    --text: #f4f6fb;
+    --muted: #9aa3b5;
+    --accent: #ff6ea8;
+    --accent-soft: rgba(255, 110, 168, 0.16);
+    --ok: #46d39a;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .wrap { padding: 14px 16px 20px; max-width: 720px; }
+  h1 { margin: 0 0 4px; font-size: 17px; font-weight: 650; }
+  .sub { margin: 0 0 14px; color: var(--muted); font-size: 12px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 13px 14px;
+    margin-bottom: 12px;
+  }
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .row:first-of-type { border-top: none; padding-top: 0; }
+  .label-col { flex: 1; }
+  .label-title { font-weight: 550; }
+  .label-desc { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+  select, input[type="text"] {
+    background: rgba(15, 18, 28, 0.85);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 9px;
+    font-size: 12.5px;
+    min-width: 210px;
+  }
+  input[type="range"] { width: 160px; accent-color: var(--accent); }
+  .range-wrap { display: flex; align-items: center; gap: 8px; }
+  .badge {
+    display: inline-block;
+    min-width: 34px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .switch { position: relative; display: inline-block; width: 38px; height: 22px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; cursor: pointer;
+    background: rgba(255, 255, 255, 0.16);
+    border-radius: 22px; transition: 0.18s;
+  }
+  .slider::before {
+    content: ""; position: absolute; height: 16px; width: 16px; left: 3px; top: 3px;
+    background: #fff; border-radius: 50%; transition: 0.18s;
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider::before { transform: translateX(16px); }
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 6px;
+  }
+  .status { font-size: 12px; color: var(--muted); }
+  .status.ok { color: var(--ok); }
+  .btn-row { display: flex; gap: 8px; }
+  button {
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 7px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #120912;
+  }
+  .hint {
+    background: var(--accent-soft);
+    border: 1px solid rgba(255, 110, 168, 0.35);
+    border-radius: 8px;
+    padding: 9px 11px;
+    font-size: 12px;
+    color: var(--text);
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Voice Lines &amp; Speech Player</h1>
+  <p class="sub">Play 135+ categorized ambient speech lines and vocalizations as Jason, Lucia, or any NPC ped.</p>
+
+  <div class="card">
+    <h2>Playback &amp; Voice</h2>
+
+    <div class="row">
+      <div class="label-col">
+        <div class="label-title">Quick Category</div>
+        <div class="label-desc">Category used by the top Play Random button and quick-play hotkey.</div>
+      </div>
+      <select id="quick_category">
+        <option value="greet">Greet &amp; Social</option>
+        <option value="farewell">Farewell &amp; Dismiss</option>
+        <option value="thanks">Thanks &amp; Compliment</option>
+        <option value="taunt">Taunt &amp; Insult</option>
+        <option value="rant">Rant &amp; Angry</option>
+        <option value="shock">Shock &amp; Panic</option>
+        <option value="combat">Combat &amp; Shootout</option>
+        <option value="police">Police &amp; Wanted</option>
+        <option value="driving">Driving &amp; Road Rage</option>
+        <option value="reactions">Reactions &amp; Ambient</option>
+        <option value="pain">Pain &amp; Effort (All Peds)</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <div class="label-col">
+        <div class="label-title">Speech Style Preset</div>
+        <div class="label-desc">RAGE speech delivery style (Force Normal is the most reliable default).</div>
+      </div>
+      <select id="speech_style">
+        <option value="force">Force Normal (Default)</option>
+        <option value="standard">Standard (Scripts)</option>
+        <option value="shouted">Force Shouted</option>
+        <option value="frontend">Force Frontend (Loud)</option>
+        <option value="normal_clear">Force Normal Clear</option>
+        <option value="interrupt">Interrupt Current</option>
+        <option value="interrupt_shouted">Interrupt Shouted</option>
+        <option value="megaphone">Force Megaphone</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <div class="label-col">
+        <div class="label-title">Voice Override</div>
+        <div class="label-desc">Auto uses your current character's voice (Jason, Lucia, or any NPC).</div>
+      </div>
+      <select id="voice_preset">
+        <option value="auto">Current Ped (Auto)</option>
+        <option value="jason">Jason (Override)</option>
+        <option value="lucia">Lucia (Override)</option>
+        <option value="custom">Custom Voice Bank...</option>
+      </select>
+    </div>
+
+    <div class="row" id="custom_voice_row" style="display:none;">
+      <div class="label-col">
+        <div class="label-title">Custom Voice Bank Name or Hex Hash</div>
+        <div class="label-desc">Exact RAGE voice name (e.g. jason_01) or 0x hex hash.</div>
+      </div>
+      <input type="text" id="voice_custom" placeholder="e.g. jason_01 or 0x257E5BAC" />
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Behavior &amp; Menu Filters</h2>
+
+    <div class="row">
+      <div class="label-col">
+        <div class="label-title">Allow Repeat</div>
+        <div class="label-desc">Allow replaying the same speech line back-to-back without cooldown.</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="allow_repeat" checked /><span class="slider"></span></label>
+    </div>
+
+    <div class="row">
+      <div class="label-col">
+        <div class="label-title">Only Supported Lines (Auto Voice)</div>
+        <div class="label-desc">Hide lines not present in your current ped's voice bank when browsing categories.</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="only_supported" /><span class="slider"></span></label>
+    </div>
+
+    <div class="row">
+      <div class="label-col">
+        <div class="label-title">Pain &amp; Effort Intensity</div>
+        <div class="label-desc">Intensity passed to PLAY_PAIN for the Pain &amp; Effort category.</div>
+      </div>
+      <div class="range-wrap">
+        <input type="range" id="pain_intensity" min="10" max="100" step="10" value="50" />
+        <span class="badge" id="pain_val">50</span>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="label-col">
+        <div class="label-title">Show In-Game Notifications</div>
+        <div class="label-desc">Show a brief toast when playing or stopping a voice line.</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="notifications" checked /><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <div class="hint">
+    Tip: Open the in-game menu using the key assigned in VIper's <strong>Key Bindings</strong> tab (auto-assigned F5-F12). You can also bind <code>play_speech</code>, <code>play_random</code>, <code>stop_speech</code>, and <code>cycle_category</code> there.
+  </div>
+
+  <div class="footer">
+    <div class="status" id="status">Ready</div>
+    <div class="btn-row">
+      <button type="button" id="resetBtn">Reset Defaults</button>
+      <button type="button" class="primary" id="saveBtn">Save Settings</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const DEFAULTS = {
+    quick_category: "greet",
+    speech_style: "force",
+    voice_override: "auto",
+    allow_repeat: true,
+    only_supported: false,
+    pain_intensity: 50,
+    notifications: true
+  };
+
+  let cachedDoc = { mod: {} };
+  const $ = (id) => document.getElementById(id);
+
+  function setStatus(msg, ok) {
+    const el = $("status");
+    el.textContent = msg;
+    el.className = ok ? "status ok" : "status";
+  }
+
+  function syncCustomRow() {
+    $("custom_voice_row").style.display = $("voice_preset").value === "custom" ? "flex" : "none";
+  }
+
+  function applyMod(mod) {
+    const m = Object.assign({}, DEFAULTS, mod || {});
+    $("quick_category").value = String(m.quick_category || "greet");
+    $("speech_style").value = String(m.speech_style || "force");
+    const v = String(m.voice_override || "auto").trim();
+    const vl = v.toLowerCase();
+    if (!vl || vl === "auto" || vl === "own" || vl === "0") {
+      $("voice_preset").value = "auto";
+      $("voice_custom").value = "";
+    } else if (vl === "jason" || vl === "lucia") {
+      $("voice_preset").value = vl;
+      $("voice_custom").value = "";
+    } else {
+      $("voice_preset").value = "custom";
+      $("voice_custom").value = v;
+    }
+    syncCustomRow();
+    $("allow_repeat").checked = m.allow_repeat !== false;
+    $("only_supported").checked = m.only_supported === true;
+    const pain = Math.max(10, Math.min(100, Number(m.pain_intensity) || 50));
+    $("pain_intensity").value = String(pain);
+    $("pain_val").textContent = String(pain);
+    $("notifications").checked = m.notifications !== false;
+  }
+
+  function readMod() {
+    let voice = $("voice_preset").value;
+    if (voice === "custom") {
+      voice = $("voice_custom").value.trim() || "auto";
+    }
+    return {
+      quick_category: $("quick_category").value,
+      speech_style: $("speech_style").value,
+      voice_override: voice,
+      allow_repeat: $("allow_repeat").checked,
+      only_supported: $("only_supported").checked,
+      pain_intensity: Number($("pain_intensity").value) || 50,
+      notifications: $("notifications").checked
+    };
+  }
+
+  $("voice_preset").addEventListener("change", syncCustomRow);
+  $("pain_intensity").addEventListener("input", () => {
+    $("pain_val").textContent = $("pain_intensity").value;
+  });
+
+  $("resetBtn").addEventListener("click", () => {
+    applyMod(DEFAULTS);
+    setStatus("Defaults restored (click Save Settings to apply).", false);
+  });
+
+  $("saveBtn").addEventListener("click", async () => {
+    const next = Object.assign({}, cachedDoc, { mod: Object.assign({}, cachedDoc.mod || {}, readMod()) });
+    if (window.viperMod && typeof window.viperMod.saveParsed === "function") {
+      try {
+        await window.viperMod.saveParsed(next);
+        cachedDoc = next;
+        setStatus("Saved!", true);
+      } catch (e) {
+        setStatus("Save failed: " + String(e), false);
+      }
+    } else {
+      setStatus("Preview mode (no launcher bridge).", false);
+    }
+  });
+
+  async function init() {
+    if (window.viperMod && typeof window.viperMod.getParsed === "function") {
+      try {
+        cachedDoc = (await window.viperMod.getParsed()) || { mod: {} };
+        applyMod(cachedDoc.mod);
+        setStatus("Loaded.", true);
+      } catch (e) {
+        applyMod(DEFAULTS);
+        setStatus("Using defaults.", false);
+      }
+      if (typeof window.viperMod.onConfig === "function") {
+        window.viperMod.onConfig((parsed) => {
+          if (parsed && typeof parsed === "object") {
+            cachedDoc = parsed;
+            applyMod(parsed.mod);
+          }
+        });
+      }
+    } else {
+      applyMod(DEFAULTS);
+    }
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
