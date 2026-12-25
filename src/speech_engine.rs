@@ -11,11 +11,13 @@
 use alloc::string::{String, ToString};
 
 #[cfg(not(test))]
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 #[cfg(not(test))]
-use viper_rt::command::{self as raw, Args, Handle};
+use viper_rt::command::{self as raw, Args, GameImage, Handle};
 #[cfg(not(test))]
-use viper_rt::link::game_addr;
+use viper_rt::link::{game_addr, game_base};
+#[cfg(not(test))]
+use viper_rt::sys;
 
 /// Verified GTA VI 1.0.2.1 native hashes and handler RVAs (from `profiles/natives.1.0.2.1.json`).
 pub const HASH_PLAY_PED_AMBIENT_SPEECH: u64 = 0xD72B_DB9D_71FB_0122;
@@ -288,51 +290,244 @@ impl SpeechRequest {
     }
 }
 
-/// Fail-closed runtime verification state for the 5 speech native handlers.
-/// `0` = unchecked, `1` = verified ok, `2` = hash mismatch (disabled safely).
-#[cfg(not(test))]
-static NATIVES_STATE: AtomicU8 = AtomicU8::new(0);
+/// Bytes at the start of a native handler scanned for `cmp dword ptr [rcx+10h], 0`.
+pub const NATIVE_PROLOGUE_WINDOW: usize = 80;
+/// Maximum gap (in bytes) between `cmp dword ptr [rcx+10h], 0` and `js short`/`js near`.
+pub const NATIVE_JS_GAP_WINDOW: usize = 12;
+/// Bytes scanned at the `js` target for `movabs r64, imm64` (`48/49 B8..BF <u64>`).
+pub const NATIVE_ID_BLOCK_WINDOW: usize = 40;
 
-/// Checks that the function at `rva` contains the exact 8-byte little-endian `expected_hash`
-/// in its `movabs reg, imm64` identification stub (first 160 bytes of the handler).
-#[cfg(not(test))]
-fn verify_handler_hash(rva: u32, expected_hash: u64) -> bool {
-    let addr = game_addr(rva);
-    if addr == 0 {
-        return false;
+/// Decodes a RAGE9 self-identifying native handler starting at `rva`.
+///
+/// Follows the canonical GTA VI 1.0.2.1 handler prologue:
+/// `cmp dword ptr [rcx+10h], 0` (`83 79 10 00`), followed within 12 bytes by
+/// `js short` (`78 rel8`) or `js near` (`0F 88 rel32`), jumping to the identification block
+/// (which may be well past +160 bytes in larger handlers) containing `movabs r64, imm64`.
+///
+/// Returns `Some((native_hash, movabs_rva))` if the handler matches.
+pub fn decode_native_stub<'a, F>(rva: u32, mut read_at: F) -> Option<(u64, u32)>
+where
+    F: FnMut(u32, usize) -> Option<&'a [u8]>,
+{
+    let prologue = read_at(rva, NATIVE_PROLOGUE_WINDOW + 4 + NATIVE_JS_GAP_WINDOW + 6)?;
+    let cmp_limit = prologue.len().min(NATIVE_PROLOGUE_WINDOW + 4);
+    let cmp_pos = prologue[..cmp_limit]
+        .windows(4)
+        .position(|w| w == [0x83, 0x79, 0x10, 0x00])?;
+    let cmp_after = cmp_pos + 4;
+
+    let search_end = (cmp_after + NATIVE_JS_GAP_WINDOW).min(prologue.len());
+    let mut target: Option<i64> = None;
+    let mut j = cmp_after;
+    while j < search_end {
+        if j + 2 <= prologue.len() && prologue[j] == 0x78 {
+            target = Some(rva as i64 + (j + 2) as i64 + prologue[j + 1] as i8 as i64);
+            break;
+        }
+        if j + 6 <= prologue.len() && prologue[j] == 0x0F && prologue[j + 1] == 0x88 {
+            let disp = i32::from_le_bytes([
+                prologue[j + 2],
+                prologue[j + 3],
+                prologue[j + 4],
+                prologue[j + 5],
+            ]);
+            target = Some(rva as i64 + (j + 6) as i64 + disp as i64);
+            break;
+        }
+        j += 1;
     }
-    let needle = expected_hash.to_le_bytes();
-    // SAFETY: `rva` is a verified code RVA in the game image; we only read 160 bytes.
-    let slice = unsafe { core::slice::from_raw_parts(addr as *const u8, 160) };
-    slice.windows(8).any(|w| w == needle)
-}
 
-/// Verifies all 5 GTA VI speech native handlers once per session.
-#[cfg(not(test))]
-pub fn natives_ready() -> bool {
-    match NATIVES_STATE.load(Ordering::Acquire) {
-        1 => true,
-        2 => false,
-        _ => {
-            let ok = verify_handler_hash(RVA_PLAY_PED_AMBIENT_SPEECH, HASH_PLAY_PED_AMBIENT_SPEECH)
-                && verify_handler_hash(RVA_DOES_CONTEXT_EXIST, HASH_DOES_CONTEXT_EXIST)
-                && verify_handler_hash(RVA_STOP_CURRENT_SPEECH, HASH_STOP_CURRENT_SPEECH)
-                && verify_handler_hash(RVA_IS_ANY_SPEECH_PLAYING, HASH_IS_ANY_SPEECH_PLAYING)
-                && verify_handler_hash(RVA_PLAY_PAIN, HASH_PLAY_PAIN);
-            NATIVES_STATE.store(if ok { 1 } else { 2 }, Ordering::Release);
-            if !ok {
-                viper::log!("speech-player: native handler verification failed; speech calls disabled");
+    let target_rva = u32::try_from(target?).ok()?;
+    let id_block = read_at(target_rva, NATIVE_ID_BLOCK_WINDOW + 10)?;
+    let scan_end = id_block.len().saturating_sub(10).min(NATIVE_ID_BLOCK_WINDOW);
+    for m in 0..=scan_end {
+        if m + 10 <= id_block.len()
+            && matches!(id_block[m], 0x48 | 0x49)
+            && (0xB8..=0xBF).contains(&id_block[m + 1])
+        {
+            let imm = u64::from_le_bytes([
+                id_block[m + 2],
+                id_block[m + 3],
+                id_block[m + 4],
+                id_block[m + 5],
+                id_block[m + 6],
+                id_block[m + 7],
+                id_block[m + 8],
+                id_block[m + 9],
+            ]);
+            if imm != 0 {
+                return Some((imm, target_rva.wrapping_add(m as u32)));
             }
-            ok
         }
     }
+    None
+}
+
+/// Fail-closed runtime resolution state for the 5 speech native handlers.
+/// `0` = uninitialized, `1` = initialized.
+#[cfg(not(test))]
+static NATIVES_INIT: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(not(test))]
+static ADDR_PLAY_PED_AMBIENT_SPEECH: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ADDR_DOES_CONTEXT_EXIST: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ADDR_STOP_CURRENT_SPEECH: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ADDR_IS_ANY_SPEECH_PLAYING: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ADDR_PLAY_PAIN: AtomicUsize = AtomicUsize::new(0);
+
+/// Safely reads `len` readable bytes from `game_addr(rva)` using `VirtualQuery`.
+#[cfg(not(test))]
+fn read_game_code(rva: u32, len: usize) -> Option<&'static [u8]> {
+    let addr = game_addr(rva);
+    if addr == 0 {
+        return None;
+    }
+    let region = sys::query(addr)?;
+    let end = addr.checked_add(len)?;
+    let region_end = region.base.checked_add(region.size)?;
+    if !region.readable() || end > region_end {
+        return None;
+    }
+    // SAFETY: verified committed and readable in the mapped game image via `VirtualQuery`.
+    Some(unsafe { core::slice::from_raw_parts(addr as *const u8, len) })
+}
+
+/// Verifies that the RAGE9 native handler at `rva` self-identifies as `expected_hash`.
+///
+/// Uses `viper_rt::command::decode_handler` first (fast path via `GameImage`), then falls back
+/// to `decode_native_stub` (which handles up to a 12-byte prologue gap before `js short`/`js near`).
+#[cfg(not(test))]
+fn verify_handler_at_rva(img: Option<&GameImage>, rva: u32, expected_hash: u64) -> Option<usize> {
+    if let Some(game_img) = img {
+        if let Some((hash, _)) = raw::decode_handler(game_img, rva) {
+            if hash == expected_hash {
+                return Some(game_addr(rva));
+            }
+        }
+    }
+    if let Some((hash, _)) = decode_native_stub(rva, read_game_code) {
+        if hash == expected_hash {
+            return Some(game_addr(rva));
+        }
+    }
+    None
+}
+
+/// Resolves all 5 GTA VI speech native handlers once per session.
+///
+/// Fast path: verifies the known 1.0.2.1 RVAs by following `cmp [rcx+10h], 0` -> `js short`/`js near`
+/// to the `movabs` identification block.
+/// Fallback path: if any handler moved (e.g. another build), sweeps `.pdata` via
+/// `viper_rt::command::index_running_game()` and matches by 64-bit native hash.
+#[cfg(not(test))]
+fn ensure_natives_resolved() {
+    if NATIVES_INIT.load(Ordering::Acquire) != 0 {
+        return;
+    }
+
+    let base = game_base();
+    // SAFETY: `base` is the running game's mapped PE image.
+    let img = unsafe { GameImage::from_pe_base(base) };
+
+    let specs: [(&str, u64, u32, &AtomicUsize); 5] = [
+        (
+            "PLAY_PED_AMBIENT_SPEECH_NATIVE",
+            HASH_PLAY_PED_AMBIENT_SPEECH,
+            RVA_PLAY_PED_AMBIENT_SPEECH,
+            &ADDR_PLAY_PED_AMBIENT_SPEECH,
+        ),
+        (
+            "DOES_CONTEXT_EXIST_FOR_THIS_PED",
+            HASH_DOES_CONTEXT_EXIST,
+            RVA_DOES_CONTEXT_EXIST,
+            &ADDR_DOES_CONTEXT_EXIST,
+        ),
+        (
+            "STOP_CURRENT_PLAYING_SPEECH",
+            HASH_STOP_CURRENT_SPEECH,
+            RVA_STOP_CURRENT_SPEECH,
+            &ADDR_STOP_CURRENT_SPEECH,
+        ),
+        (
+            "IS_ANY_SPEECH_PLAYING",
+            HASH_IS_ANY_SPEECH_PLAYING,
+            RVA_IS_ANY_SPEECH_PLAYING,
+            &ADDR_IS_ANY_SPEECH_PLAYING,
+        ),
+        (
+            "PLAY_PAIN",
+            HASH_PLAY_PAIN,
+            RVA_PLAY_PAIN,
+            &ADDR_PLAY_PAIN,
+        ),
+    ];
+
+    let mut resolved = [0usize; 5];
+    let mut missing = 0usize;
+    for (i, &(_, hash, rva, _)) in specs.iter().enumerate() {
+        if let Some(addr) = verify_handler_at_rva(img.as_ref(), rva, hash) {
+            resolved[i] = addr;
+        } else {
+            missing += 1;
+        }
+    }
+
+    let mut used_fallback = false;
+    if missing > 0 && base != 0 {
+        used_fallback = true;
+        // SAFETY: called inside the patched, verified game image.
+        let index = unsafe { raw::index_running_game() };
+        for (i, &(_, hash, _, _)) in specs.iter().enumerate() {
+            if resolved[i] == 0 {
+                if let Ok(pos) = index.binary_search_by_key(&hash, |e| e.0) {
+                    resolved[i] = game_addr(index[pos].1);
+                }
+            }
+        }
+    }
+
+    let mut ok_count = 0usize;
+    for (i, &(name, hash, _, slot)) in specs.iter().enumerate() {
+        if resolved[i] != 0 {
+            slot.store(resolved[i], Ordering::Release);
+            ok_count += 1;
+        } else {
+            viper::log!(
+                "speech-player: failed to resolve AUDIO::{name} (hash 0x{hash:016X})"
+            );
+        }
+    }
+
+    NATIVES_INIT.store(1, Ordering::Release);
+    viper::log!(
+        "speech-player: resolved {ok_count}/5 RAGE9 speech natives (path={})",
+        if used_fallback { "pdata-index" } else { "fast-rva" }
+    );
+}
+
+/// Returns `true` if at least one core playback native (`PLAY_PED_AMBIENT_SPEECH_NATIVE` or
+/// `PLAY_PAIN`) resolved and verified on this game build.
+#[cfg(not(test))]
+pub fn natives_ready() -> bool {
+    ensure_natives_resolved();
+    ADDR_PLAY_PED_AMBIENT_SPEECH.load(Ordering::Acquire) != 0
+        || ADDR_PLAY_PAIN.load(Ordering::Acquire) != 0
 }
 
 /// Queries `AUDIO::DOES_CONTEXT_EXIST_FOR_THIS_PED(ped, hash, false)` for the ped's own voice.
 /// Checks the partial hash first (GTA VI native format) and falls back to the finalized hash.
 #[cfg(not(test))]
 pub fn does_context_exist_for_ped(ped: Handle, context_name: &str) -> bool {
-    if ped.is_none() || !natives_ready() {
+    if ped.is_none() {
+        return false;
+    }
+    ensure_natives_resolved();
+    let handler = ADDR_DOES_CONTEXT_EXIST.load(Ordering::Acquire);
+    if handler == 0 {
         return false;
     }
     let partial = partial_joaat(context_name);
@@ -341,7 +536,7 @@ pub fn does_context_exist_for_ped(ped: Handle, context_name: &str) -> bool {
         let mut a = Args::new();
         a.handle(ped).u32(hash).bool(false);
         // SAFETY: verified handler `AUDIO::DOES_CONTEXT_EXIST_FOR_THIS_PED` (Handle, u32, bool) -> bool.
-        let res = unsafe { raw::invoke(game_addr(RVA_DOES_CONTEXT_EXIST), &a, 1) };
+        let res = unsafe { raw::invoke(handler, &a, 1) };
         if res.bool() {
             return true;
         }
@@ -360,7 +555,12 @@ pub fn play_ambient_speech(
     style: SpeechStyle,
     allow_repeat: bool,
 ) -> bool {
-    if ped.is_none() || !natives_ready() {
+    if ped.is_none() {
+        return false;
+    }
+    ensure_natives_resolved();
+    let handler = ADDR_PLAY_PED_AMBIENT_SPEECH.load(Ordering::Acquire);
+    if handler == 0 {
         return false;
     }
     let partial = partial_joaat(context_name);
@@ -368,38 +568,53 @@ pub fn play_ambient_speech(
     let mut a = Args::new();
     a.handle(ped).ptr(req.bytes.as_ptr());
     // SAFETY: verified handler `AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE` (Handle, *const SpeechRequest) -> bool.
-    let res = unsafe { raw::invoke(game_addr(RVA_PLAY_PED_AMBIENT_SPEECH), &a, 1) };
+    let res = unsafe { raw::invoke(handler, &a, 1) };
     res.bool()
 }
 
 /// Stops any currently playing speech on `ped` via `AUDIO::STOP_CURRENT_PLAYING_SPEECH(ped, 0)`.
 #[cfg(not(test))]
 pub fn stop_current_speech(ped: Handle) {
-    if ped.is_none() || !natives_ready() {
+    if ped.is_none() {
+        return;
+    }
+    ensure_natives_resolved();
+    let handler = ADDR_STOP_CURRENT_SPEECH.load(Ordering::Acquire);
+    if handler == 0 {
         return;
     }
     let mut a = Args::new();
     a.handle(ped).i32(0);
     // SAFETY: verified handler `AUDIO::STOP_CURRENT_PLAYING_SPEECH` (Handle, i32) -> ().
-    unsafe { raw::invoke(game_addr(RVA_STOP_CURRENT_SPEECH), &a, 0) };
+    unsafe { raw::invoke(handler, &a, 0) };
 }
 
 /// Returns `true` if any speech is currently playing on `ped`.
 #[cfg(not(test))]
 pub fn is_speech_playing(ped: Handle) -> bool {
-    if ped.is_none() || !natives_ready() {
+    if ped.is_none() {
+        return false;
+    }
+    ensure_natives_resolved();
+    let handler = ADDR_IS_ANY_SPEECH_PLAYING.load(Ordering::Acquire);
+    if handler == 0 {
         return false;
     }
     let mut a = Args::new();
     a.handle(ped);
     // SAFETY: verified handler `AUDIO::IS_ANY_SPEECH_PLAYING` (Handle) -> bool.
-    unsafe { raw::invoke(game_addr(RVA_IS_ANY_SPEECH_PLAYING), &a, 1) }.bool()
+    unsafe { raw::invoke(handler, &a, 1) }.bool()
 }
 
 /// Triggers a numbered native pain/effort vocalization (`0..=13`) on `ped` via `AUDIO::PLAY_PAIN`.
 #[cfg(not(test))]
 pub fn play_pain(ped: Handle, pain_id: i32, intensity: f32) -> bool {
-    if ped.is_none() || !natives_ready() {
+    if ped.is_none() {
+        return false;
+    }
+    ensure_natives_resolved();
+    let handler = ADDR_PLAY_PAIN.load(Ordering::Acquire);
+    if handler == 0 {
         return false;
     }
     let mut a = Args::new();
@@ -408,7 +623,7 @@ pub fn play_pain(ped: Handle, pain_id: i32, intensity: f32) -> bool {
         .f32(intensity.clamp(1.0, 100.0))
         .bool(false);
     // SAFETY: verified handler `AUDIO::PLAY_PAIN` (Handle, i32, f32, bool) -> ().
-    unsafe { raw::invoke(game_addr(RVA_PLAY_PAIN), &a, 0) };
+    unsafe { raw::invoke(handler, &a, 0) };
     true
 }
 
@@ -479,5 +694,70 @@ mod tests {
         assert_eq!(VoiceOverride::parse("lucia").voice_hash(), VOICE_HASH_LUCIA);
         assert_eq!(VoiceOverride::parse("0x257E5BAC").voice_hash(), VOICE_HASH_JASON);
         assert_eq!(VoiceOverride::parse("jason_01").voice_hash(), joaat("jason_01"));
+    }
+
+    #[test]
+    fn decode_native_stub_follows_js_short() {
+        let mut img = [0x90u8; 0x200];
+        let rva = 0x20u32;
+        // push rsi; sub rsp, 0x20; cmp dword [rcx+0x10], 0; mov rsi, rcx; js +0x30
+        let prologue = [
+            0x56, 0x48, 0x83, 0xEC, 0x20, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x30,
+        ];
+        img[rva as usize..rva as usize + prologue.len()].copy_from_slice(&prologue);
+        // target = 0x20 + 14 + 0x30 = 0x5E
+        let target = 0x5Eu32;
+        img[target as usize] = 0x48;
+        img[target as usize + 1] = 0xB9; // movabs rcx, HASH_IS_ANY_SPEECH_PLAYING
+        img[target as usize + 2..target as usize + 10]
+            .copy_from_slice(&HASH_IS_ANY_SPEECH_PLAYING.to_le_bytes());
+
+        let got = decode_native_stub(rva, |off, len| img.get(off as usize..off as usize + len));
+        assert_eq!(got, Some((HASH_IS_ANY_SPEECH_PLAYING, target)));
+    }
+
+    #[test]
+    fn decode_native_stub_follows_js_near_past_160_bytes() {
+        // Regression test: larger GTA VI 1.0.2.1 speech handlers use `js near` (0F 88 rel32)
+        // jumping well past +160 bytes to the cold identification block.
+        let mut img = [0x90u8; 0x600];
+        let rva = 0x40u32;
+        // push r14; push rsi; sub rsp, 0x80; cmp dword [rcx+0x10], 0; mov rdi, rcx; js near +0x1B0
+        let disp: i32 = 0x1B0;
+        let mut prologue = alloc::vec![
+            0x41, 0x56, 0x56, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x83, 0x79, 0x10, 0x00,
+            0x48, 0x89, 0xCF, 0x0F, 0x88,
+        ];
+        prologue.extend_from_slice(&disp.to_le_bytes());
+        let jump_end = rva as usize + prologue.len();
+        img[rva as usize..jump_end].copy_from_slice(&prologue);
+
+        // Place movabs at target + 4 (well beyond rva + 160 = 0xE0)
+        let target = (jump_end as i64 + disp as i64) as u32;
+        assert!((target - rva) as usize > 160);
+        let mov_rva = target + 4;
+        img[mov_rva as usize] = 0x49;
+        img[mov_rva as usize + 1] = 0xBA; // movabs r10, HASH_PLAY_PED_AMBIENT_SPEECH
+        img[mov_rva as usize + 2..mov_rva as usize + 10]
+            .copy_from_slice(&HASH_PLAY_PED_AMBIENT_SPEECH.to_le_bytes());
+
+        let got = decode_native_stub(rva, |off, len| img.get(off as usize..off as usize + len));
+        assert_eq!(got, Some((HASH_PLAY_PED_AMBIENT_SPEECH, mov_rva)));
+    }
+
+    #[test]
+    fn decode_native_stub_rejects_missing_cmp_or_js() {
+        let img = [0x90u8; 0x300];
+        assert_eq!(
+            decode_native_stub(0x10, |off, len| img.get(off as usize..off as usize + len)),
+            None
+        );
+
+        let mut no_js = [0x90u8; 0x300];
+        no_js[0x15..0x19].copy_from_slice(&[0x83, 0x79, 0x10, 0x00]);
+        assert_eq!(
+            decode_native_stub(0x10, |off, len| no_js.get(off as usize..off as usize + len)),
+            None
+        );
     }
 }
