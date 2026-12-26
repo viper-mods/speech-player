@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.2-beta.4
+
+- Added **Recently Heard Nearby** live NPC speech capture: polls nearby speaking NPCs every 200 ms via verified `AUDIO::IS_ANY_SPEECH_PLAYING` + `AUDIO::_GET_PLAYING_SPEECH_CONTEXT`, recovers the exact RAGE9 partial hash using the exact inverse of `finalize_joaat` (`unfinalize_joaat`), records up to 40 unique lines in a newest-first **Recently Heard Nearby** submenu at the top of the menu, and logs newly heard hashes to `viper_speech_player.log`. Players can immediately replay ANY line they hear an NPC speak in the world (confrontations, shoving/talking-down, phone calls, street banter) even if its context name hasn't been cracked from `audio.rpf` yet!
+
 ## v0.1.2-beta.3
 
 - Stripped all unverified legacy GTA V context names from **Confront & Provoke** (27 entries) and **Ped Conversations** (27 entries) and populated both categories exclusively with **100% verified GTA VI `1.0.2.1` `audio.rpf` speech contexts** (`PLAYER_TOO_CLOSE`, `TOO_CLOSE`, `PLAYER_FOLLOWING`, `DEFENSIVE_SHOVE`, `TALKDOWN_*`, `FINAL_WARNING`, `LAST_WARNING`, `ANTISOCIAL_BEHAVIOR_RESPONSE*`, `PROVOKED_CONFUSED`, `LAW_INTERACT_CONFRONT`, `LISTENING_*`, `PHONE_MUTTER`, `GENERIC_FOLLOWUP`, `GENERIC_SEGUE`, `WHATEVER_*`, `CAN_I_HELP_YOU`, `BLUEGILL_BARTENDER`, etc.).

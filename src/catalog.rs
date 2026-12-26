@@ -466,6 +466,34 @@ pub fn total_entry_count() -> usize {
     CATEGORIES.iter().map(|c| c.entries.len()).sum()
 }
 
+/// Looks up a human-readable catalog label by partial JOAAT hash (if the context is known).
+pub fn lookup_label_by_partial_hash(partial: u32) -> Option<&'static str> {
+    if partial == 0 {
+        return None;
+    }
+    for cat in CATEGORIES {
+        for &entry in cat.entries {
+            match entry {
+                SpeechEntry::Ambient { context, label, .. } => {
+                    if crate::speech_engine::partial_joaat(context) == partial {
+                        return Some(label);
+                    }
+                }
+                SpeechEntry::AmbientHash {
+                    partial_hash,
+                    label,
+                } => {
+                    if partial_hash == partial {
+                        return Some(label);
+                    }
+                }
+                SpeechEntry::Pain { .. } => {}
+            }
+        }
+    }
+    None
+}
+
 /// Simple `no_std` xorshift64 PRNG for picking random speech lines.
 #[derive(Clone, Copy, Debug)]
 pub struct Rng {

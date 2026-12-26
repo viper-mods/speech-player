@@ -44,6 +44,9 @@ pub const RVA_SET_SPEECH_DISABLED_FOR_PED: u32 = 0x04BF_9530;
 pub const HASH_STOP_PED_SPEAKING: u64 = 0xAADF_1C2C_629B_28BF;
 pub const RVA_STOP_PED_SPEAKING: u32 = 0x04BF_8B40;
 
+pub const HASH_GET_PLAYING_SPEECH_CONTEXT: u64 = 0x56C9_2433_B567_1DD7;
+pub const RVA_GET_PLAYING_SPEECH_CONTEXT: u32 = 0x04BF_4970;
+
 /// Verified protagonist ambient voice hashes (`joaat("jason")`, `joaat("lucia")`).
 pub const VOICE_HASH_JASON: u32 = 0x257E_5BAC;
 pub const VOICE_HASH_LUCIA: u32 = 0x2FE5_AF54;
@@ -83,10 +86,90 @@ pub const fn finalize_joaat(mut h: u32) -> u32 {
     h.wrapping_add(h << 15)
 }
 
+/// Exact mathematical inverse of [`finalize_joaat`].
+///
+/// Recovers the un-finalized RAGE `atPartialStringHash` from a finalized 32-bit JOAAT hash
+/// (such as the value returned by `AUDIO::_GET_PLAYING_SPEECH_CONTEXT`), so captured nearby NPC
+/// speech can be replayed directly via `AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE` even when its
+/// original string name is unknown.
+#[inline]
+pub const fn unfinalize_joaat(mut h: u32) -> u32 {
+    // Inverse of h = h + (h << 15) = h * 0x0000_8001 (mod 2^32)
+    h = h.wrapping_mul(0x3FFF_8001);
+    // Inverse of h ^= h >> 11 (since 11 * 3 >= 32, two passes invert it exactly)
+    h ^= h >> 11;
+    h ^= h >> 22;
+    // Inverse of h = h + (h << 3) = h * 9 (mod 2^32)
+    h.wrapping_mul(0x38E3_8E39)
+}
+
 /// Full finalized RAGE JOAAT hash (used for voice bank names and speech param presets).
 #[inline]
 pub const fn joaat(s: &str) -> u32 {
     finalize_joaat(partial_joaat(s))
+}
+
+/// One speech context captured live from a nearby speaking NPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeardSpeech {
+    pub partial_hash: u32,
+    pub full_hash: u32,
+    pub known_label: Option<&'static str>,
+    pub speaker_model: u64,
+}
+
+/// Deduplicated newest-first ring buffer of recently heard nearby NPC speech contexts.
+#[derive(Clone, Debug, Default)]
+pub struct HeardBuffer {
+    entries: alloc::vec::Vec<HeardSpeech>,
+}
+
+impl HeardBuffer {
+    pub const MAX_ENTRIES: usize = 40;
+
+    pub fn new() -> Self {
+        Self {
+            entries: alloc::vec::Vec::new(),
+        }
+    }
+
+    /// Inserts or promotes `item` to the front (most recent). Returns `true` if `partial_hash`
+    /// was not previously in the buffer (first time heard this session / since clear).
+    pub fn record(&mut self, item: HeardSpeech) -> bool {
+        if item.partial_hash == 0 {
+            return false;
+        }
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|e| e.partial_hash == item.partial_hash)
+        {
+            self.entries.remove(pos);
+            self.entries.insert(0, item);
+            return false;
+        }
+        self.entries.insert(0, item);
+        if self.entries.len() > Self::MAX_ENTRIES {
+            self.entries.truncate(Self::MAX_ENTRIES);
+        }
+        true
+    }
+
+    pub fn entries(&self) -> &[HeardSpeech] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 /// Speech parameter presets (`SetSpeechParams` at `request + 0x1C`).
@@ -393,6 +476,8 @@ static ADDR_IS_AMBIENT_SPEECH_DISABLED: AtomicUsize = AtomicUsize::new(0);
 static ADDR_SET_SPEECH_DISABLED_FOR_PED: AtomicUsize = AtomicUsize::new(0);
 #[cfg(not(test))]
 static ADDR_STOP_PED_SPEAKING: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ADDR_GET_PLAYING_SPEECH_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// Safely reads `len` readable bytes from `game_addr(rva)` using `VirtualQuery`.
 #[cfg(not(test))]
@@ -448,7 +533,7 @@ fn ensure_natives_resolved() {
     // SAFETY: `base` is the running game's mapped PE image.
     let img = unsafe { GameImage::from_pe_base(base) };
 
-    let specs: [(&str, u64, u32, &AtomicUsize); 8] = [
+    let specs: [(&str, u64, u32, &AtomicUsize); 9] = [
         (
             "PLAY_PED_AMBIENT_SPEECH_NATIVE",
             HASH_PLAY_PED_AMBIENT_SPEECH,
@@ -497,9 +582,15 @@ fn ensure_natives_resolved() {
             RVA_STOP_PED_SPEAKING,
             &ADDR_STOP_PED_SPEAKING,
         ),
+        (
+            "_GET_PLAYING_SPEECH_CONTEXT",
+            HASH_GET_PLAYING_SPEECH_CONTEXT,
+            RVA_GET_PLAYING_SPEECH_CONTEXT,
+            &ADDR_GET_PLAYING_SPEECH_CONTEXT,
+        ),
     ];
 
-    let mut resolved = [0usize; 8];
+    let mut resolved = [0usize; 9];
     let mut missing = 0usize;
     for (i, &(_, hash, rva, _)) in specs.iter().enumerate() {
         if let Some(addr) = verify_handler_at_rva(img.as_ref(), rva, hash) {
@@ -537,7 +628,7 @@ fn ensure_natives_resolved() {
 
     NATIVES_INIT.store(1, Ordering::Release);
     viper::log!(
-        "speech-player: resolved {ok_count}/8 RAGE9 speech natives (path={})",
+        "speech-player: resolved {ok_count}/9 RAGE9 speech natives (path={})",
         if used_fallback { "pdata-index" } else { "fast-rva" }
     );
 }
@@ -738,6 +829,40 @@ pub fn is_speech_playing(ped: Handle) -> bool {
     unsafe { raw::invoke(handler, &a, 1) }.bool()
 }
 
+/// Returns the non-zero finalized speech context hash currently playing on `ped` via
+/// `AUDIO::_GET_PLAYING_SPEECH_CONTEXT(ped) -> u32`.
+#[cfg(not(test))]
+pub fn get_playing_speech_context(ped: Handle) -> Option<u32> {
+    if ped.is_none() {
+        return None;
+    }
+    ensure_natives_resolved();
+    let handler = ADDR_GET_PLAYING_SPEECH_CONTEXT.load(Ordering::Acquire);
+    if handler == 0 {
+        return None;
+    }
+    let mut a = Args::new();
+    a.handle(ped);
+    // SAFETY: verified handler `AUDIO::_GET_PLAYING_SPEECH_CONTEXT` (Handle) -> u32.
+    let raw_hash = unsafe { raw::invoke(handler, &a, 1) }.u32();
+    (raw_hash != 0).then_some(raw_hash)
+}
+
+/// Converts a raw context hash returned by `_GET_PLAYING_SPEECH_CONTEXT` into `(partial_hash, full_hash)`
+/// verified against the speaking `ped`'s own voice table when possible.
+#[cfg(not(test))]
+pub fn resolve_heard_context(ped: Handle, raw_hash: u32) -> (u32, u32) {
+    let unfin = unfinalize_joaat(raw_hash);
+    if does_context_hash_exist_for_ped(ped, unfin) {
+        return (unfin, raw_hash);
+    }
+    if does_context_hash_exist_for_ped(ped, raw_hash) {
+        return (raw_hash, finalize_joaat(raw_hash));
+    }
+    // Standard GTA VI 1.0.2.1 behavior: `_GET_PLAYING_SPEECH_CONTEXT` applies the final JOAAT mix.
+    (unfin, raw_hash)
+}
+
 /// Triggers a numbered native pain/effort vocalization (`0..=13`) on `ped` via `AUDIO::PLAY_PAIN`.
 #[cfg(not(test))]
 pub fn play_pain(ped: Handle, pain_id: i32, intensity: f32) -> bool {
@@ -891,5 +1016,69 @@ mod tests {
             decode_native_stub(0x10, |off, len| no_js.get(off as usize..off as usize + len)),
             None
         );
+    }
+
+    #[test]
+    fn unfinalize_joaat_is_exact_inverse() {
+        for &ctx in &[
+            "greet_friendly",
+            "generic_greet",
+            "bump",
+            "talkdown_high",
+            "generic_outrage_insult",
+            "listening_bored",
+            "phone_mutter",
+            "jason",
+            "lucia",
+        ] {
+            let p = partial_joaat(ctx);
+            let f = finalize_joaat(p);
+            assert_eq!(unfinalize_joaat(f), p, "failed round-trip for {ctx}");
+        }
+        for &sample in &[0u32, 1, 0x7544_FF0B, 0xDEAD_BEEF, 0xFFFF_FFFF, 0x1234_5678] {
+            assert_eq!(unfinalize_joaat(finalize_joaat(sample)), sample);
+        }
+    }
+
+    #[test]
+    fn heard_buffer_deduplicates_promotes_and_caps() {
+        let mut buf = HeardBuffer::new();
+        assert!(buf.is_empty());
+
+        let first = HeardSpeech {
+            partial_hash: 0x1111_1111,
+            full_hash: finalize_joaat(0x1111_1111),
+            known_label: Some("Greet Friendly"),
+            speaker_model: 0xAA,
+        };
+        let second = HeardSpeech {
+            partial_hash: 0x2222_2222,
+            full_hash: finalize_joaat(0x2222_2222),
+            known_label: None,
+            speaker_model: 0xBB,
+        };
+
+        assert!(buf.record(first));
+        assert!(buf.record(second));
+        assert_eq!(buf.len(), 2);
+        assert_eq!(buf.entries()[0].partial_hash, 0x2222_2222);
+
+        // Re-recording first promotes it to front and returns false (already known).
+        assert!(!buf.record(first));
+        assert_eq!(buf.len(), 2);
+        assert_eq!(buf.entries()[0].partial_hash, 0x1111_1111);
+
+        // Capacity cap at MAX_ENTRIES.
+        for i in 1..=60u32 {
+            let h = 0x5000_0000 + i;
+            buf.record(HeardSpeech {
+                partial_hash: h,
+                full_hash: finalize_joaat(h),
+                known_label: None,
+                speaker_model: 0,
+            });
+        }
+        assert_eq!(buf.len(), HeardBuffer::MAX_ENTRIES);
+        assert_eq!(buf.entries()[0].partial_hash, 0x5000_0000 + 60);
     }
 }

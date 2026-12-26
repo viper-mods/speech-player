@@ -23,20 +23,24 @@ mod runtime {
     use core::cell::RefCell;
 
     use viper::menu::{Event, Menu, MenuHandler, Page, Row};
-    use viper::{Game, Mod, Result};
+    use viper::{Flow, Game, Mod, Result};
 
-    use crate::catalog::{Rng, SpeechEntry, CATEGORIES, total_entry_count};
+    use crate::catalog::{
+        lookup_label_by_partial_hash, total_entry_count, Rng, SpeechEntry, CATEGORIES,
+    };
     use crate::config::{format_played_notice, matches_query, ModConfig};
     use crate::speech_engine::{
-        does_context_exist_for_ped, does_context_hash_exist_for_ped, is_speech_playing,
-        natives_ready, play_ambient_speech, play_ambient_speech_hash, play_pain,
-        stop_current_speech, SpeechStyle, VoiceOverride,
+        does_context_exist_for_ped, does_context_hash_exist_for_ped, get_playing_speech_context,
+        is_speech_playing, natives_ready, play_ambient_speech, play_ambient_speech_hash, play_pain,
+        resolve_heard_context, stop_current_speech, HeardBuffer, HeardSpeech, SpeechStyle,
+        VoiceOverride,
     };
 
     const PAGE_MAIN: u32 = 0;
     const PAGE_SETTINGS: u32 = 1;
     const PAGE_SEARCH_ALL: u32 = 2;
     const PAGE_AVAILABLE: u32 = 3;
+    const PAGE_HEARD: u32 = 4;
     const PAGE_CATEGORY_BASE: u32 = 100;
 
     struct ModState {
@@ -44,11 +48,13 @@ mod runtime {
         rng: Rng,
         last_played: Option<SpeechEntry>,
         saved_custom_voice: Option<String>,
-        // Active filtered entries for the currently open category, search-all, or available page:
+        heard: HeardBuffer,
+        // Active filtered entries for the currently open category, search-all, available, or heard page:
         active_cat_entries: Vec<SpeechEntry>,
         active_cat_index: usize,
         active_search_entries: Vec<SpeechEntry>,
         active_avail_entries: Vec<SpeechEntry>,
+        active_heard_entries: Vec<HeardSpeech>,
     }
 
     impl ModState {
@@ -59,10 +65,12 @@ mod runtime {
                 rng: Rng::new(0x5A17_C0DE_1337_BEEF),
                 last_played: None,
                 saved_custom_voice,
+                heard: HeardBuffer::new(),
                 active_cat_entries: Vec::new(),
                 active_cat_index: 0,
                 active_search_entries: Vec::new(),
                 active_avail_entries: Vec::new(),
+                active_heard_entries: Vec::new(),
             }
         }
     }
@@ -129,6 +137,20 @@ mod runtime {
             });
         }
 
+        // Live nearby-NPC speech capture (polls speaking peds within 35m every 200 ms via
+        // verified AUDIO::_GET_PLAYING_SPEECH_CONTEXT + exact JOAAT unfinalize).
+        {
+            let st = Rc::clone(&state);
+            m.on_start(move |g| {
+                let st_tick = Rc::clone(&st);
+                g.every(200, move |g| {
+                    poll_nearby_npc_speech(g, &mut st_tick.borrow_mut());
+                    Ok(Flow::Continue)
+                });
+                Ok(())
+            });
+        }
+
         m.on_unload(|g| {
             if let Ok(ped) = g.player() {
                 if let Ok(h) = ped.handle() {
@@ -141,6 +163,60 @@ mod runtime {
 
     fn player_handle(g: &Game<'_>) -> Result<viper::ScriptHandle> {
         g.player()?.handle()
+    }
+
+    /// Scans nearby speaking NPCs (within 35m of the player) and captures their active
+    /// speech context hashes into `s.heard` so the player can replay any heard confrontation,
+    /// phone call, or street banter line directly by hash.
+    fn poll_nearby_npc_speech(g: &Game<'_>, s: &mut ModState) {
+        if !natives_ready() {
+            return;
+        }
+        let Ok(me) = g.player() else {
+            return;
+        };
+        let Ok(pos) = me.position() else {
+            return;
+        };
+        let my_handle = me.handle().ok();
+
+        for ped in g.peds_near(pos, 35.0) {
+            let Ok(h) = ped.handle() else {
+                continue;
+            };
+            if my_handle == Some(h) {
+                continue;
+            }
+            if !is_speech_playing(h) {
+                continue;
+            }
+            let Some(raw_hash) = get_playing_speech_context(h) else {
+                continue;
+            };
+            let (partial_hash, full_hash) = resolve_heard_context(h, raw_hash);
+            let known_label = lookup_label_by_partial_hash(partial_hash);
+            let speaker_model = ped.model().map(|m| m.hash()).unwrap_or(0);
+            let is_new = s.heard.record(HeardSpeech {
+                partial_hash,
+                full_hash,
+                known_label,
+                speaker_model,
+            });
+            if is_new {
+                let name = known_label.unwrap_or("unknown");
+                viper::log!(
+                    "speech-player: heard nearby speech partial=0x{partial_hash:08X} full=0x{full_hash:08X} model=0x{speaker_model:016X} name={name}"
+                );
+            }
+        }
+    }
+
+    fn play_heard_speech(g: &Game<'_>, s: &mut ModState, item: HeardSpeech) -> Result<bool> {
+        let entry = SpeechEntry::AmbientHash {
+            partial_hash: item.partial_hash,
+            label: item.known_label.unwrap_or("Heard NPC Speech"),
+        };
+        play_entry(g, s, entry)
     }
 
     fn entry_supported_for_ped(ped: viper::ScriptHandle, entry: SpeechEntry) -> bool {
@@ -342,7 +418,7 @@ mod runtime {
             let auto_voice = s.config.voice_override.is_auto();
             let quick_cat = &CATEGORIES[s.config.quick_category.min(CATEGORIES.len() - 1)];
 
-            let mut rows = Vec::with_capacity(CATEGORIES.len() + 7);
+            let mut rows = Vec::with_capacity(CATEGORIES.len() + 8);
 
             let play_detail = match s.last_played {
                 Some(entry) => entry.label().to_string(),
@@ -384,6 +460,15 @@ mod runtime {
                     .description("Browse ONLY the ambient voice lines confirmed available on your current ped's voice bank."),
             );
 
+            let heard_count = s.heard.len();
+            let mut heard_row = Row::submenu("Recently Heard Nearby")
+                .detail(format!("{heard_count} captured"))
+                .description("Live-captured speech lines heard from nearby NPCs (confrontations, phone calls, street banter). Click any line to replay it!");
+            if heard_count > 0 {
+                heard_row = heard_row.marked(true);
+            }
+            rows.push(heard_row);
+
             for cat in CATEGORIES {
                 let detail = if auto_voice {
                     if let Some(ped) = ped_opt {
@@ -423,6 +508,74 @@ mod runtime {
                     .description("Voice override, speech style preset, repeat mode, and filter options."),
             );
 
+            rows
+        }
+
+        fn build_heard_rows(g: &Game<'_>, s: &mut ModState, query: &str) -> Vec<Row> {
+            let ped_opt = player_handle(g).ok();
+            let auto_voice = s.config.voice_override.is_auto();
+            let captured: Vec<HeardSpeech> = s.heard.entries().to_vec();
+            s.active_heard_entries.clear();
+
+            let mut rows = Vec::new();
+            rows.push(
+                Row::action("Play Random Heard Line")
+                    .description("Replay a random recently heard nearby NPC speech line on your character."),
+            );
+            rows.push(
+                Row::action("Stop Speech")
+                    .description("Stop currently playing speech."),
+            );
+            rows.push(
+                Row::action("Clear Heard List")
+                    .description("Clear all captured nearby NPC speech lines."),
+            );
+
+            let mut supported_list: Vec<(HeardSpeech, bool)> = Vec::new();
+            let mut other_list: Vec<(HeardSpeech, bool)> = Vec::new();
+            for item in captured {
+                let hex_label = format!("0x{:08X}", item.partial_hash);
+                let display = match item.known_label {
+                    Some(lbl) => format!("{lbl} ({hex_label})"),
+                    None => format!("Heard NPC Line ({hex_label})"),
+                };
+                if !matches_query(&display, Some(&hex_label), query) {
+                    continue;
+                }
+                let supported = match (auto_voice, ped_opt) {
+                    (true, Some(ped)) => does_context_hash_exist_for_ped(ped, item.partial_hash),
+                    _ => false,
+                };
+                if supported {
+                    supported_list.push((item, true));
+                } else {
+                    other_list.push((item, false));
+                }
+            }
+
+            for (item, supported) in supported_list.into_iter().chain(other_list.into_iter()) {
+                s.active_heard_entries.push(item);
+                let label = match item.known_label {
+                    Some(lbl) => format!("{lbl} (0x{:08X})", item.partial_hash),
+                    None => format!("Heard NPC Line (0x{:08X})", item.partial_hash),
+                };
+                let mut row = Row::action(label).description(format!(
+                    "Partial: 0x{:08X} | Full: 0x{:08X} | Speaker model: 0x{:016X}",
+                    item.partial_hash, item.full_hash, item.speaker_model
+                ));
+                if supported {
+                    row = row.marked(true).detail("Ready");
+                } else {
+                    row = row.detail("Captured");
+                }
+                rows.push(row);
+            }
+
+            if s.active_heard_entries.is_empty() {
+                rows.push(Row::action(
+                    "No nearby NPC speech captured yet (walk near talking/confronting NPCs!)",
+                ));
+            }
             rows
         }
 
@@ -632,7 +785,7 @@ mod runtime {
         }
 
         fn event(&mut self, g: &Game<'_>, menu: &mut Menu, event: Event) -> Result<()> {
-            let row_cats_start = 4;
+            let row_cats_start = 5;
             let row_search_all = row_cats_start + CATEGORIES.len();
             let row_settings = row_search_all + 1;
 
@@ -665,6 +818,13 @@ mod runtime {
                             Page::new(PAGE_AVAILABLE, "Available For This Ped", rows).with_search(),
                         );
                     }
+                    4 => {
+                        let mut s = self.state.borrow_mut();
+                        let rows = Self::build_heard_rows(g, &mut s, "");
+                        menu.push(
+                            Page::new(PAGE_HEARD, "Recently Heard Nearby", rows).with_search(),
+                        );
+                    }
                     r if r >= row_cats_start && r < row_search_all => {
                         let cat_idx = r - row_cats_start;
                         let mut s = self.state.borrow_mut();
@@ -687,6 +847,50 @@ mod runtime {
                         menu.push(Self::build_settings_page(&s));
                     }
                     _ => {}
+                },
+                Event::Selected {
+                    page: PAGE_HEARD,
+                    row,
+                } => match row {
+                    0 => {
+                        let mut s = self.state.borrow_mut();
+                        let pool: Vec<SpeechEntry> = s
+                            .active_heard_entries
+                            .iter()
+                            .map(|item| SpeechEntry::AmbientHash {
+                                partial_hash: item.partial_hash,
+                                label: item.known_label.unwrap_or("Heard NPC Speech"),
+                            })
+                            .collect();
+                        if let Ok(ped) = player_handle(g) {
+                            if !play_from_pool(g, ped, &mut s, &pool) && s.config.notifications {
+                                let _ = g.notify(
+                                    "None of the captured lines matched this ped's voice. Try Voice Override.",
+                                );
+                            }
+                        }
+                    }
+                    1 => {
+                        stop_player_speech(g, &self.state.borrow())?;
+                    }
+                    2 => {
+                        let mut s = self.state.borrow_mut();
+                        s.heard.clear();
+                        let rows = Self::build_heard_rows(g, &mut s, "");
+                        if let Some(p) = menu.page_mut() {
+                            p.set_rows(rows);
+                        }
+                        if s.config.notifications {
+                            let _ = g.notify("Cleared recently heard speech list.");
+                        }
+                    }
+                    _ => {
+                        let entry_idx = row - 3;
+                        let mut s = self.state.borrow_mut();
+                        if let Some(&item) = s.active_heard_entries.get(entry_idx) {
+                            let _ = play_heard_speech(g, &mut s, item)?;
+                        }
+                    }
                 },
                 Event::Selected {
                     page: PAGE_AVAILABLE,
@@ -783,6 +987,16 @@ mod runtime {
                     let cat_idx = (page - PAGE_CATEGORY_BASE) as usize;
                     let mut s = self.state.borrow_mut();
                     let rows = Self::build_category_rows(g, &mut s, cat_idx, &text);
+                    if let Some(p) = menu.page_mut() {
+                        p.set_rows(rows);
+                    }
+                }
+                Event::Search {
+                    page: PAGE_HEARD,
+                    text,
+                } => {
+                    let mut s = self.state.borrow_mut();
+                    let rows = Self::build_heard_rows(g, &mut s, &text);
                     if let Some(p) = menu.page_mut() {
                         p.set_rows(rows);
                     }

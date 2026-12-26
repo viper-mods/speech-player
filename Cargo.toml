@@ -1,7 +1,7 @@
 [package]
 name = "viper-speech-player"
 description = "Play 135+ categorized GTA VI character voice lines, ambient speech, and vocalizations for Jason, Lucia, or any NPC ped, with live per-ped availability detection, speech style presets, optional voice override, instant Play Speech & Play Random buttons, rebindable quick-play hotkeys, searchable Mod Menu, and custom Launcher UI."
-version = "0.1.2-beta.3"
+version = "0.1.2-beta.4"
 edition = "2021"
 license = "GPL-3.0-or-later"
 authors = ["VIper Community"]
