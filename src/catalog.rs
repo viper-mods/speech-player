@@ -421,6 +421,75 @@ const CAT_REACTIONS: &[SpeechEntry] = &[
     amb("PHONE_CONV_GENERIC", "Phone Chatter", false),
 ];
 
+const CAT_CONFRONT: &[SpeechEntry] = &[
+    amb("PROVOKE_STARING", "Provoke: Staring", false),
+    amb("PROVOKE_FOLLOWING", "Provoke: Following", false),
+    amb("PROVOKE_TRESPASS", "Provoke: Trespassing", false),
+    amb("PROVOKE_BUMPED_INTO", "Provoke: Bumped Into", false),
+    amb("PROVOKE_HIT_CAR", "Provoke: Hit Car", false),
+    amb("PROVOKE_BAR", "Provoke: Bar Confrontation", false),
+    amb("WON_DISPUTE", "Won Dispute / Argument", false),
+    amb("SHOUT_INSULT", "Shout Insult", false),
+    amb("SHOUT_THREATEN_PED", "Shout Threaten (Ped)", false),
+    amb("SHOUT_THREATEN_GANG", "Shout Threaten (Gang)", false),
+    amb("SHOUT_THREATEN_COP", "Shout Threaten (Cop)", false),
+    amb("CHALLENGE_ACCEPTED_HIT_CAR", "Challenge Accepted (Hit Car)", false),
+    amb("FRIEND_FOLLOWED_BY_PLAYER", "Friend Followed By Player", false),
+    amb("SEE_WEIRDO_PHONE", "See Weirdo (On Phone)", false),
+    amb("PHONE_SURPRISE_PLAYER_APPEARANCE", "Weirded Out By Appearance", false),
+    amb("GENERIC_INTERRUPT_ANNOYED", "Interrupted (Annoyed)", false),
+    amb("NO_LOITERING_MEGAPHONE", "No Loitering (Megaphone)", false),
+    amb("STARING_REACTION", "Staring Reaction", false),
+    amb("STOP_STARING", "Stop Staring", false),
+    amb("CONFRONT_GENERIC", "Confront Generic", false),
+    amb("CONFRONT_PLAYER", "Confront Player", false),
+    amb("PERSONAL_SPACE", "Personal Space", false),
+    amb("CREEP_REACTION", "Creep Reaction", false),
+    amb("FOLLOWING_PLAYER", "Following Reaction", false),
+    amb("DEFUSE_GENERIC", "Defuse Situation", false),
+    amb("ANTAGONIZE_GENERIC", "Antagonize Generic", false),
+    amb("INTIMIDATE_GENERIC", "Intimidate Generic", false),
+    amb("WARNING_GENERIC", "Warning Generic", false),
+];
+
+const CAT_CONVERSATIONS: &[SpeechEntry] = &[
+    amb("BLUEGILL_BARTENDER", "Bartender Banter", true),
+    amb("CHAT_ACROSS_STREET_STATE", "Chat Across Street (Start)", false),
+    amb("CHAT_ACROSS_STREET_RESP", "Chat Across Street (Reply)", false),
+    amb("GOODBYE_ACROSS_STREET", "Goodbye Across Street", false),
+    amb("AGREE_ACROSS_STREET", "Agree Across Street", false),
+    amb("TOUR_CHAT", "Tour Group Chat", false),
+    amb("SHOP_BANTER", "Shop Banter", false),
+    amb("GOLF_CHAT", "Golf Group Chat", false),
+    amb("TENNIS_CHAT", "Tennis Group Chat", false),
+    amb("HOOKER_CHAT_SOLO", "Street Chat (Solo)", false),
+    amb("LAUGH", "Laugh / Chuckle", false),
+    amb("LOOKING_AT_PHONE", "Looking At Phone", false),
+    amb("PHONE_CALL_COPS", "Phone: Calling Cops", false),
+    amb("PHONE_SURPRISE_GUNFIRE", "Phone: Gunfire Surprise", false),
+    amb("PHONE_SURPRISE_EXPLOSION", "Phone: Explosion Surprise", false),
+    amb("PHONE_CONV1_INTRO", "Phone Call #1 - Intro", false),
+    amb("PHONE_CONV1_CHAT1", "Phone Call #1 - Chat 1", false),
+    amb("PHONE_CONV1_CHAT2", "Phone Call #1 - Chat 2", false),
+    amb("PHONE_CONV1_CHAT3", "Phone Call #1 - Chat 3", false),
+    amb("PHONE_CONV1_OUTRO", "Phone Call #1 - Outro", false),
+    amb("PHONE_CONV2_INTRO", "Phone Call #2 - Intro", false),
+    amb("PHONE_CONV2_CHAT1", "Phone Call #2 - Chat 1", false),
+    amb("PHONE_CONV2_CHAT2", "Phone Call #2 - Chat 2", false),
+    amb("PHONE_CONV2_CHAT3", "Phone Call #2 - Chat 3", false),
+    amb("PHONE_CONV2_OUTRO", "Phone Call #2 - Outro", false),
+    amb("PHONE_CONV3_INTRO", "Phone Call #3 - Intro", false),
+    amb("PHONE_CONV3_CHAT1", "Phone Call #3 - Chat 1", false),
+    amb("PHONE_CONV3_CHAT2", "Phone Call #3 - Chat 2", false),
+    amb("PHONE_CONV3_CHAT3", "Phone Call #3 - Chat 3", false),
+    amb("PHONE_CONV3_OUTRO", "Phone Call #3 - Outro", false),
+    amb("PHONE_CONV4_INTRO", "Phone Call #4 - Intro", false),
+    amb("PHONE_CONV4_CHAT1", "Phone Call #4 - Chat 1", false),
+    amb("PHONE_CONV4_CHAT2", "Phone Call #4 - Chat 2", false),
+    amb("PHONE_CONV4_CHAT3", "Phone Call #4 - Chat 3", false),
+    amb("PHONE_CONV4_OUTRO", "Phone Call #4 - Outro", false),
+];
+
 const CAT_PAIN: &[SpeechEntry] = &[
     pain(0, "Pain #0 - Light Grunt"),
     pain(1, "Pain #1 - Effort / Moan"),
@@ -500,6 +569,18 @@ pub const CATEGORIES: &[SpeechCategory] = &[
         entries: CAT_REACTIONS,
     },
     SpeechCategory {
+        id: "confront",
+        title: "Confront & Provoke",
+        subtitle: "Staring, following, trespassing, personal space, and confrontation lines",
+        entries: CAT_CONFRONT,
+    },
+    SpeechCategory {
+        id: "conversations",
+        title: "Ped Conversations",
+        subtitle: "Ambient banter, across-the-street chat, phone calls, and social chatter",
+        entries: CAT_CONVERSATIONS,
+    },
+    SpeechCategory {
         id: "pain",
         title: "Pain & Effort (All Peds)",
         subtitle: "Native PLAY_PAIN vocalizations (works on every ped)",
@@ -553,8 +634,8 @@ mod tests {
 
     #[test]
     fn catalog_has_rich_unique_entries() {
-        assert_eq!(CATEGORIES.len(), 11);
-        assert!(total_entry_count() >= 290, "got {}", total_entry_count());
+        assert_eq!(CATEGORIES.len(), 13);
+        assert!(total_entry_count() >= 350, "got {}", total_entry_count());
 
         let mut seen_cat_ids = BTreeSet::new();
         let mut seen_contexts = BTreeSet::new();
@@ -572,14 +653,16 @@ mod tests {
                 }
             }
         }
-        assert!(seen_contexts.len() >= 275, "expected 275+ ambient contexts, got {}", seen_contexts.len());
+        assert!(seen_contexts.len() >= 335, "expected 335+ ambient contexts, got {}", seen_contexts.len());
         assert!(verified_count >= 210, "expected 210+ verified GTA VI entries, got {verified_count}");
     }
 
     #[test]
     fn category_lookup_works() {
         assert_eq!(category_index_by_id("greet"), Some(0));
-        assert_eq!(category_index_by_id("PAIN"), Some(10));
+        assert_eq!(category_index_by_id("confront"), Some(10));
+        assert_eq!(category_index_by_id("conversations"), Some(11));
+        assert_eq!(category_index_by_id("PAIN"), Some(12));
         assert_eq!(category_index_by_id("nonexistent"), None);
     }
 

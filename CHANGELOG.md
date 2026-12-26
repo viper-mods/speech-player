@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.2-beta.2
+
+- Added two new speech categories — **Confront & Provoke** (28 contexts covering staring, following, trespassing, personal space, shouting threats/insults, winning disputes, and confrontation reactions) and **Ped Conversations** (35 contexts covering bartender/shop/tour banter, across-the-street chat, phone-call conversations #1–#4, and ambient social chatter) — bringing the catalog to **350+ total entries across 13 categories**, all dynamically scanned per ped in **Available For This Ped**.
+
 ## v0.1.2-beta.1
 
 - Expanded the speech catalog from 20 verified GTA VI contexts (137 total) to **210+ verified GTA VI 1.0.2.1 `audio.rpf` speech contexts (290+ total)** covering passing street greetings (`GREET_DISMISSIVE`, `GREET_WARY`, `GREET_REJECT`, `GREET_SHOUTED`, `CAN_I_HELP_YOU`, `MOVE_ALONG`), altercations & bumps (`BUMP`, `BLOCKED`, `DODGE_CAR`, `TOO_CLOSE`, `DEFENSIVE_SHOVE`, `GENERIC_OUTRAGE_INSULT`, `INSULT_RESPONSE_DISMISSIVE`, `ANTISOCIAL_BEHAVIOR_RESPONSE`, `PROVOKED_CONFUSED`, `SHUT_UP`, `QUIT_IT`, `TALKDOWN_*`, verified street taunt `0x7544FF0B`), shock & panic (`ATTACKED_REACTION`, `CAUGHT_OFF_GUARD`, `COMBAT_FLEE`, `COMBAT_SURRENDER`, `SNAP_REACTION_*`), combat, police, and listening/ambient reactions — fixing ambient NPCs that previously appeared silent because GTA V context names don't exist in GTA VI.
