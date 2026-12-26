@@ -35,6 +35,15 @@ pub const RVA_IS_ANY_SPEECH_PLAYING: u32 = 0x04BF_5580;
 pub const HASH_PLAY_PAIN: u64 = 0xFC75_A313_4365_1E99;
 pub const RVA_PLAY_PAIN: u32 = 0x04BF_2E40;
 
+pub const HASH_IS_AMBIENT_SPEECH_DISABLED: u64 = 0x95D3_C000_6CD3_D2F6;
+pub const RVA_IS_AMBIENT_SPEECH_DISABLED: u32 = 0x04BF_42C0;
+
+pub const HASH_SET_SPEECH_DISABLED_FOR_PED: u64 = 0xEF70_C8D8_58AD_D389;
+pub const RVA_SET_SPEECH_DISABLED_FOR_PED: u32 = 0x04BF_9530;
+
+pub const HASH_STOP_PED_SPEAKING: u64 = 0xAADF_1C2C_629B_28BF;
+pub const RVA_STOP_PED_SPEAKING: u32 = 0x04BF_8B40;
+
 /// Verified protagonist ambient voice hashes (`joaat("jason")`, `joaat("lucia")`).
 pub const VOICE_HASH_JASON: u32 = 0x257E_5BAC;
 pub const VOICE_HASH_LUCIA: u32 = 0x2FE5_AF54;
@@ -363,7 +372,7 @@ where
     None
 }
 
-/// Fail-closed runtime resolution state for the 5 speech native handlers.
+/// Fail-closed runtime resolution state for the 8 speech native handlers.
 /// `0` = uninitialized, `1` = initialized.
 #[cfg(not(test))]
 static NATIVES_INIT: AtomicU8 = AtomicU8::new(0);
@@ -378,6 +387,12 @@ static ADDR_STOP_CURRENT_SPEECH: AtomicUsize = AtomicUsize::new(0);
 static ADDR_IS_ANY_SPEECH_PLAYING: AtomicUsize = AtomicUsize::new(0);
 #[cfg(not(test))]
 static ADDR_PLAY_PAIN: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ADDR_IS_AMBIENT_SPEECH_DISABLED: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ADDR_SET_SPEECH_DISABLED_FOR_PED: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ADDR_STOP_PED_SPEAKING: AtomicUsize = AtomicUsize::new(0);
 
 /// Safely reads `len` readable bytes from `game_addr(rva)` using `VirtualQuery`.
 #[cfg(not(test))]
@@ -417,7 +432,7 @@ fn verify_handler_at_rva(img: Option<&GameImage>, rva: u32, expected_hash: u64) 
     None
 }
 
-/// Resolves all 5 GTA VI speech native handlers once per session.
+/// Resolves all 8 GTA VI speech native handlers once per session.
 ///
 /// Fast path: verifies the known 1.0.2.1 RVAs by following `cmp [rcx+10h], 0` -> `js short`/`js near`
 /// to the `movabs` identification block.
@@ -433,7 +448,7 @@ fn ensure_natives_resolved() {
     // SAFETY: `base` is the running game's mapped PE image.
     let img = unsafe { GameImage::from_pe_base(base) };
 
-    let specs: [(&str, u64, u32, &AtomicUsize); 5] = [
+    let specs: [(&str, u64, u32, &AtomicUsize); 8] = [
         (
             "PLAY_PED_AMBIENT_SPEECH_NATIVE",
             HASH_PLAY_PED_AMBIENT_SPEECH,
@@ -464,9 +479,27 @@ fn ensure_natives_resolved() {
             RVA_PLAY_PAIN,
             &ADDR_PLAY_PAIN,
         ),
+        (
+            "IS_AMBIENT_SPEECH_DISABLED",
+            HASH_IS_AMBIENT_SPEECH_DISABLED,
+            RVA_IS_AMBIENT_SPEECH_DISABLED,
+            &ADDR_IS_AMBIENT_SPEECH_DISABLED,
+        ),
+        (
+            "_SET_SPEECH_DISABLED_FOR_PED",
+            HASH_SET_SPEECH_DISABLED_FOR_PED,
+            RVA_SET_SPEECH_DISABLED_FOR_PED,
+            &ADDR_SET_SPEECH_DISABLED_FOR_PED,
+        ),
+        (
+            "STOP_PED_SPEAKING",
+            HASH_STOP_PED_SPEAKING,
+            RVA_STOP_PED_SPEAKING,
+            &ADDR_STOP_PED_SPEAKING,
+        ),
     ];
 
-    let mut resolved = [0usize; 5];
+    let mut resolved = [0usize; 8];
     let mut missing = 0usize;
     for (i, &(_, hash, rva, _)) in specs.iter().enumerate() {
         if let Some(addr) = verify_handler_at_rva(img.as_ref(), rva, hash) {
@@ -504,7 +537,7 @@ fn ensure_natives_resolved() {
 
     NATIVES_INIT.store(1, Ordering::Release);
     viper::log!(
-        "speech-player: resolved {ok_count}/5 RAGE9 speech natives (path={})",
+        "speech-player: resolved {ok_count}/8 RAGE9 speech natives (path={})",
         if used_fallback { "pdata-index" } else { "fast-rva" }
     );
 }
@@ -518,11 +551,11 @@ pub fn natives_ready() -> bool {
         || ADDR_PLAY_PAIN.load(Ordering::Acquire) != 0
 }
 
-/// Queries `AUDIO::DOES_CONTEXT_EXIST_FOR_THIS_PED(ped, hash, false)` for the ped's own voice.
+/// Queries `AUDIO::DOES_CONTEXT_EXIST_FOR_THIS_PED(ped, hash, false)` using a partial JOAAT hash.
 /// Checks the partial hash first (GTA VI native format) and falls back to the finalized hash.
 #[cfg(not(test))]
-pub fn does_context_exist_for_ped(ped: Handle, context_name: &str) -> bool {
-    if ped.is_none() {
+pub fn does_context_hash_exist_for_ped(ped: Handle, partial_hash: u32) -> bool {
+    if ped.is_none() || partial_hash == 0 {
         return false;
     }
     ensure_natives_resolved();
@@ -530,9 +563,8 @@ pub fn does_context_exist_for_ped(ped: Handle, context_name: &str) -> bool {
     if handler == 0 {
         return false;
     }
-    let partial = partial_joaat(context_name);
-    let full = finalize_joaat(partial);
-    for hash in [partial, full] {
+    let full = finalize_joaat(partial_hash);
+    for hash in [partial_hash, full] {
         let mut a = Args::new();
         a.handle(ped).u32(hash).bool(false);
         // SAFETY: verified handler `AUDIO::DOES_CONTEXT_EXIST_FOR_THIS_PED` (Handle, u32, bool) -> bool.
@@ -541,6 +573,120 @@ pub fn does_context_exist_for_ped(ped: Handle, context_name: &str) -> bool {
             return true;
         }
     }
+    false
+}
+
+/// Queries `AUDIO::DOES_CONTEXT_EXIST_FOR_THIS_PED(ped, hash, false)` for the ped's own voice.
+#[cfg(not(test))]
+pub fn does_context_exist_for_ped(ped: Handle, context_name: &str) -> bool {
+    does_context_hash_exist_for_ped(ped, partial_joaat(context_name))
+}
+
+/// If ambient speech was disabled on `ped` (e.g. certain mission/swapped peds), re-enables it
+/// via `_SET_SPEECH_DISABLED_FOR_PED(ped, false)` + `STOP_PED_SPEAKING(ped, false)`.
+#[cfg(not(test))]
+fn ensure_ped_speech_enabled(ped: Handle) {
+    let check = ADDR_IS_AMBIENT_SPEECH_DISABLED.load(Ordering::Acquire);
+    if check == 0 {
+        return;
+    }
+    let mut a = Args::new();
+    a.handle(ped);
+    // SAFETY: verified handler `AUDIO::IS_AMBIENT_SPEECH_DISABLED` (Handle) -> bool.
+    let disabled = unsafe { raw::invoke(check, &a, 1) }.bool();
+    if !disabled {
+        return;
+    }
+    let set_dis = ADDR_SET_SPEECH_DISABLED_FOR_PED.load(Ordering::Acquire);
+    if set_dis != 0 {
+        let mut b = Args::new();
+        b.handle(ped).bool(false);
+        // SAFETY: verified handler `AUDIO::_SET_SPEECH_DISABLED_FOR_PED` (Handle, bool) -> ().
+        unsafe { raw::invoke(set_dis, &b, 0) };
+    }
+    let stop_spk = ADDR_STOP_PED_SPEAKING.load(Ordering::Acquire);
+    if stop_spk != 0 {
+        let mut c = Args::new();
+        c.handle(ped).bool(false);
+        // SAFETY: verified handler `AUDIO::STOP_PED_SPEAKING` (Handle, bool) -> ().
+        unsafe { raw::invoke(stop_spk, &c, 0) };
+    }
+}
+
+#[cfg(not(test))]
+fn invoke_ambient_speech(
+    handler: usize,
+    ped: Handle,
+    partial_hash: u32,
+    voice_hash: u32,
+    preset_hash: u32,
+    allow_repeat: bool,
+) -> bool {
+    let req = SpeechRequest::pack(partial_hash, voice_hash, -1, preset_hash, allow_repeat);
+    let mut a = Args::new();
+    a.handle(ped).ptr(req.bytes.as_ptr());
+    // SAFETY: verified handler `AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE` (Handle, *const SpeechRequest) -> bool.
+    unsafe { raw::invoke(handler, &a, 1) }.bool()
+}
+
+/// Plays an ambient speech line (by partial JOAAT hash) on `ped` via
+/// `AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE`.
+///
+/// Automatically unmutes disabled ambient speech on swapped/NPC peds, clears colliding active
+/// speech when `allow_repeat` is enabled, falls back to the verified `SPEECH_PARAMS_FORCE` preset
+/// if a legacy preset fails, and retries up to 3 times on confirmed-available contexts to overcome
+/// RAGE9's `0x3B` chance-roll refusal on low-probability ambient lines.
+#[cfg(not(test))]
+pub fn play_ambient_speech_hash(
+    ped: Handle,
+    partial_hash: u32,
+    voice_hash: u32,
+    style: SpeechStyle,
+    allow_repeat: bool,
+) -> bool {
+    if ped.is_none() || partial_hash == 0 {
+        return false;
+    }
+    ensure_natives_resolved();
+    let handler = ADDR_PLAY_PED_AMBIENT_SPEECH.load(Ordering::Acquire);
+    if handler == 0 {
+        return false;
+    }
+
+    ensure_ped_speech_enabled(ped);
+    if allow_repeat && is_speech_playing(ped) {
+        stop_current_speech(ped);
+    }
+
+    if invoke_ambient_speech(
+        handler,
+        ped,
+        partial_hash,
+        voice_hash,
+        style.preset_hash(),
+        allow_repeat,
+    ) {
+        return true;
+    }
+
+    // Fallback to verified GTA VI `SPEECH_PARAMS_FORCE` if a non-Force preset wasn't accepted.
+    let force_preset = SpeechStyle::Force.preset_hash();
+    if style != SpeechStyle::Force
+        && invoke_ambient_speech(handler, ped, partial_hash, voice_hash, force_preset, true)
+    {
+        return true;
+    }
+
+    // If the ped's own voice definitely has this context, retry a few times to overcome
+    // RAGE9's per-context chance roll (`0x3B`) on ambient street lines with chance < 1.0.
+    if voice_hash == 0 && does_context_hash_exist_for_ped(ped, partial_hash) {
+        for _ in 0..3 {
+            if invoke_ambient_speech(handler, ped, partial_hash, 0, force_preset, true) {
+                return true;
+            }
+        }
+    }
+
     false
 }
 
@@ -555,21 +701,7 @@ pub fn play_ambient_speech(
     style: SpeechStyle,
     allow_repeat: bool,
 ) -> bool {
-    if ped.is_none() {
-        return false;
-    }
-    ensure_natives_resolved();
-    let handler = ADDR_PLAY_PED_AMBIENT_SPEECH.load(Ordering::Acquire);
-    if handler == 0 {
-        return false;
-    }
-    let partial = partial_joaat(context_name);
-    let req = SpeechRequest::pack(partial, voice_hash, -1, style.preset_hash(), allow_repeat);
-    let mut a = Args::new();
-    a.handle(ped).ptr(req.bytes.as_ptr());
-    // SAFETY: verified handler `AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE` (Handle, *const SpeechRequest) -> bool.
-    let res = unsafe { raw::invoke(handler, &a, 1) };
-    res.bool()
+    play_ambient_speech_hash(ped, partial_joaat(context_name), voice_hash, style, allow_repeat)
 }
 
 /// Stops any currently playing speech on `ped` via `AUDIO::STOP_CURRENT_PLAYING_SPEECH(ped, 0)`.

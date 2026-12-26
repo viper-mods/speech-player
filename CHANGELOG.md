@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.2-beta.1
+
+- Expanded the speech catalog from 20 verified GTA VI contexts (137 total) to **210+ verified GTA VI 1.0.2.1 `audio.rpf` speech contexts (290+ total)** covering passing street greetings (`GREET_DISMISSIVE`, `GREET_WARY`, `GREET_REJECT`, `GREET_SHOUTED`, `CAN_I_HELP_YOU`, `MOVE_ALONG`), altercations & bumps (`BUMP`, `BLOCKED`, `DODGE_CAR`, `TOO_CLOSE`, `DEFENSIVE_SHOVE`, `GENERIC_OUTRAGE_INSULT`, `INSULT_RESPONSE_DISMISSIVE`, `ANTISOCIAL_BEHAVIOR_RESPONSE`, `PROVOKED_CONFUSED`, `SHUT_UP`, `QUIT_IT`, `TALKDOWN_*`, verified street taunt `0x7544FF0B`), shock & panic (`ATTACKED_REACTION`, `CAUGHT_OFF_GUARD`, `COMBAT_FLEE`, `COMBAT_SURRENDER`, `SNAP_REACTION_*`), combat, police, and listening/ambient reactions — fixing ambient NPCs that previously appeared silent because GTA V context names don't exist in GTA VI.
+- Added a top-level **Available For This Ped** submenu that dynamically filters all 290+ contexts via `DOES_CONTEXT_EXIST_FOR_THIS_PED` to show every working voice line for whichever NPC ped you are playing as, plus cross-category automatic fallback for `Play Speech` and `Play Random in Category`.
+- Hardened `play_ambient_speech` to unmute disabled ambient speech on swapped/NPC peds (`IS_AMBIENT_SPEECH_DISABLED` + `_SET_SPEECH_DISABLED_FOR_PED` + `STOP_PED_SPEAKING`), clear colliding active speech when `Allow Repeat` is on, fall back to verified `SPEECH_PARAMS_FORCE` if a legacy preset fails, and retry up to 3 times on confirmed-available contexts to overcome RAGE9's `0x3B` chance-roll refusal.
+
 ## v0.1.1-beta.1
 
 - Fixed `"Speech natives unavailable on this game build."` on GTA VI `1.0.2.1`: replaced the naive 160-byte linear handler scan (which missed `js near` cold identification blocks past +160 bytes in larger RAGE9 speech handlers) with proper RAGE9 `cmp dword [rcx+0x10], 0` + `js short`/`js near` branch-following verification (`viper_rt::command::decode_handler` + 12-byte prologue gap support) and an automatic `.pdata` hash-index fallback (`viper_rt::command::index_running_game`).

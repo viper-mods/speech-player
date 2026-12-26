@@ -28,13 +28,15 @@ mod runtime {
     use crate::catalog::{Rng, SpeechEntry, CATEGORIES, total_entry_count};
     use crate::config::{format_played_notice, matches_query, ModConfig};
     use crate::speech_engine::{
-        does_context_exist_for_ped, is_speech_playing, natives_ready, play_ambient_speech,
-        play_pain, stop_current_speech, SpeechStyle, VoiceOverride,
+        does_context_exist_for_ped, does_context_hash_exist_for_ped, is_speech_playing,
+        natives_ready, play_ambient_speech, play_ambient_speech_hash, play_pain,
+        stop_current_speech, SpeechStyle, VoiceOverride,
     };
 
     const PAGE_MAIN: u32 = 0;
     const PAGE_SETTINGS: u32 = 1;
     const PAGE_SEARCH_ALL: u32 = 2;
+    const PAGE_AVAILABLE: u32 = 3;
     const PAGE_CATEGORY_BASE: u32 = 100;
 
     struct ModState {
@@ -42,10 +44,11 @@ mod runtime {
         rng: Rng,
         last_played: Option<SpeechEntry>,
         saved_custom_voice: Option<String>,
-        // Active filtered entries for the currently open category or search-all page:
+        // Active filtered entries for the currently open category, search-all, or available page:
         active_cat_entries: Vec<SpeechEntry>,
         active_cat_index: usize,
         active_search_entries: Vec<SpeechEntry>,
+        active_avail_entries: Vec<SpeechEntry>,
     }
 
     impl ModState {
@@ -59,6 +62,7 @@ mod runtime {
                 active_cat_entries: Vec::new(),
                 active_cat_index: 0,
                 active_search_entries: Vec::new(),
+                active_avail_entries: Vec::new(),
             }
         }
     }
@@ -139,14 +143,23 @@ mod runtime {
         g.player()?.handle()
     }
 
-    fn play_entry(g: &Game<'_>, s: &mut ModState, entry: SpeechEntry) -> Result<bool> {
-        if !natives_ready() {
-            let _ = g.notify("Speech natives unavailable on this game build.");
-            return Ok(false);
+    fn entry_supported_for_ped(ped: viper::ScriptHandle, entry: SpeechEntry) -> bool {
+        match entry {
+            SpeechEntry::Pain { .. } => true,
+            SpeechEntry::Ambient { context, .. } => does_context_exist_for_ped(ped, context),
+            SpeechEntry::AmbientHash { partial_hash, .. } => {
+                does_context_hash_exist_for_ped(ped, partial_hash)
+            }
         }
-        let ped = player_handle(g)?;
+    }
+
+    fn trigger_entry_raw(
+        ped: viper::ScriptHandle,
+        s: &ModState,
+        entry: SpeechEntry,
+    ) -> bool {
         let voice_hash = s.config.voice_override.voice_hash();
-        let ok = match entry {
+        match entry {
             SpeechEntry::Ambient { context, .. } => play_ambient_speech(
                 ped,
                 context,
@@ -154,8 +167,24 @@ mod runtime {
                 s.config.speech_style,
                 s.config.allow_repeat,
             ),
+            SpeechEntry::AmbientHash { partial_hash, .. } => play_ambient_speech_hash(
+                ped,
+                partial_hash,
+                voice_hash,
+                s.config.speech_style,
+                s.config.allow_repeat,
+            ),
             SpeechEntry::Pain { id, .. } => play_pain(ped, id, s.config.pain_intensity as f32),
-        };
+        }
+    }
+
+    fn play_entry(g: &Game<'_>, s: &mut ModState, entry: SpeechEntry) -> Result<bool> {
+        if !natives_ready() {
+            let _ = g.notify("Speech natives unavailable on this game build.");
+            return Ok(false);
+        }
+        let ped = player_handle(g)?;
+        let ok = trigger_entry_raw(ped, s, entry);
         if ok {
             s.last_played = Some(entry);
             if s.config.notifications {
@@ -167,17 +196,72 @@ mod runtime {
             }
         } else if s.config.notifications {
             let _ = g.notify(&format!(
-                "Voice has no line for '{}'. Try another line or Voice Override.",
+                "Voice has no line for '{}'. Check 'Available For This Ped' or Voice Override.",
                 entry.label()
             ));
         }
         Ok(ok)
     }
 
+    fn play_from_pool(
+        g: &Game<'_>,
+        ped: viper::ScriptHandle,
+        s: &mut ModState,
+        pool: &[SpeechEntry],
+    ) -> bool {
+        if pool.is_empty() {
+            return false;
+        }
+        let start = s.rng.index(pool.len());
+        for step in 0..pool.len() {
+            let entry = pool[(start + step) % pool.len()];
+            if trigger_entry_raw(ped, s, entry) {
+                s.last_played = Some(entry);
+                if s.config.notifications {
+                    let _ = g.notify(&format_played_notice(
+                        entry.label(),
+                        &s.config.voice_override,
+                        s.config.speech_style,
+                    ));
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    fn play_random_any_supported(g: &Game<'_>, s: &mut ModState) -> Result<()> {
+        if !natives_ready() {
+            let _ = g.notify("Speech natives unavailable on this game build.");
+            return Ok(());
+        }
+        let ped = player_handle(g)?;
+        let mut pool: Vec<SpeechEntry> = Vec::new();
+        for cat in CATEGORIES {
+            for &entry in cat.entries {
+                if !entry.is_pain()
+                    && (!s.config.voice_override.is_auto() || entry_supported_for_ped(ped, entry))
+                {
+                    pool.push(entry);
+                }
+            }
+        }
+        if play_from_pool(g, ped, s, &pool) {
+            return Ok(());
+        }
+        if s.config.notifications {
+            let _ = g.notify(
+                "This ped has no ambient speech lines in the catalog. Try Pain & Effort or Voice Override.",
+            );
+        }
+        Ok(())
+    }
+
     fn play_last_or_random(g: &Game<'_>, s: &mut ModState) -> Result<()> {
         if let Some(entry) = s.last_played {
-            let _ = play_entry(g, s, entry)?;
-            return Ok(());
+            if play_entry(g, s, entry)? {
+                return Ok(());
+            }
         }
         let cat_idx = s.config.quick_category;
         play_random_in_category(g, s, cat_idx)
@@ -195,51 +279,38 @@ mod runtime {
         let mut pool: Vec<SpeechEntry> = Vec::new();
         if s.config.voice_override.is_auto() {
             for &entry in cat.entries {
-                match entry {
-                    SpeechEntry::Pain { .. } => pool.push(entry),
-                    SpeechEntry::Ambient { context, .. } => {
-                        if does_context_exist_for_ped(ped, context) {
-                            pool.push(entry);
-                        }
-                    }
+                if entry_supported_for_ped(ped, entry) {
+                    pool.push(entry);
                 }
             }
         }
-        if pool.is_empty() {
-            pool.extend_from_slice(cat.entries);
+        if !pool.is_empty() && play_from_pool(g, ped, s, &pool) {
+            return Ok(());
         }
 
-        // Try up to pool.len() candidates starting from a random offset so we land on a playable line.
-        let start = s.rng.index(pool.len());
-        let voice_hash = s.config.voice_override.voice_hash();
-        for step in 0..pool.len() {
-            let entry = pool[(start + step) % pool.len()];
-            let ok = match entry {
-                SpeechEntry::Ambient { context, .. } => play_ambient_speech(
-                    ped,
-                    context,
-                    voice_hash,
-                    s.config.speech_style,
-                    s.config.allow_repeat,
-                ),
-                SpeechEntry::Pain { id, .. } => play_pain(ped, id, s.config.pain_intensity as f32),
-            };
-            if ok {
-                s.last_played = Some(entry);
-                if s.config.notifications {
-                    let _ = g.notify(&format_played_notice(
-                        entry.label(),
-                        &s.config.voice_override,
-                        s.config.speech_style,
-                    ));
+        // If Auto voice didn't find a supported line in this category, try all entries in the category
+        // first, then automatically fall back to ANY supported ambient line across all categories.
+        if play_from_pool(g, ped, s, cat.entries) {
+            return Ok(());
+        }
+
+        if s.config.voice_override.is_auto() {
+            let mut global_pool: Vec<SpeechEntry> = Vec::new();
+            for other_cat in CATEGORIES {
+                for &entry in other_cat.entries {
+                    if !entry.is_pain() && entry_supported_for_ped(ped, entry) {
+                        global_pool.push(entry);
+                    }
                 }
+            }
+            if play_from_pool(g, ped, s, &global_pool) {
                 return Ok(());
             }
         }
 
         if s.config.notifications {
             let _ = g.notify(&format!(
-                "No '{}' lines matched this ped's voice. Try another category or Voice Override.",
+                "No '{}' lines matched this ped's voice. Check 'Available For This Ped' or Voice Override.",
                 cat.title
             ));
         }
@@ -271,7 +342,7 @@ mod runtime {
             let auto_voice = s.config.voice_override.is_auto();
             let quick_cat = &CATEGORIES[s.config.quick_category.min(CATEGORIES.len() - 1)];
 
-            let mut rows = Vec::with_capacity(CATEGORIES.len() + 6);
+            let mut rows = Vec::with_capacity(CATEGORIES.len() + 7);
 
             let play_detail = match s.last_played {
                 Some(entry) => entry.label().to_string(),
@@ -280,16 +351,37 @@ mod runtime {
             rows.push(
                 Row::action("Play Speech")
                     .detail(play_detail)
-                    .description("Play the last selected voice line (or a random line from your Quick Category)."),
+                    .description("Play the last selected voice line (or a random supported line on your character)."),
             );
             rows.push(
                 Row::action("Play Random in Category")
                     .detail(quick_cat.title)
-                    .description("Pick and play a random supported voice line from the active Quick Category."),
+                    .description("Pick and play a random supported line from the Quick Category (falls back across all categories)."),
             );
             rows.push(
                 Row::action("Stop Speech")
                     .description("Immediately stop any currently playing speech on your character."),
+            );
+
+            let avail_detail = if auto_voice {
+                if let Some(ped) = ped_opt {
+                    let count = CATEGORIES
+                        .iter()
+                        .flat_map(|c| c.entries.iter())
+                        .filter(|&&e| !e.is_pain() && entry_supported_for_ped(ped, e))
+                        .count();
+                    format!("{count} ready")
+                } else {
+                    "Auto scan".to_string()
+                }
+            } else {
+                s.config.voice_override.label()
+            };
+            rows.push(
+                Row::submenu("Available For This Ped")
+                    .detail(avail_detail)
+                    .marked(true)
+                    .description("Browse ONLY the ambient voice lines confirmed available on your current ped's voice bank."),
             );
 
             for cat in CATEGORIES {
@@ -298,12 +390,7 @@ mod runtime {
                         let supported = cat
                             .entries
                             .iter()
-                            .filter(|&&e| match e {
-                                SpeechEntry::Pain { .. } => true,
-                                SpeechEntry::Ambient { context, .. } => {
-                                    does_context_exist_for_ped(ped, context)
-                                }
-                            })
+                            .filter(|&&e| entry_supported_for_ped(ped, e))
                             .count();
                         if supported > 0 {
                             format!("{supported}/{} avail", cat.entries.len())
@@ -326,7 +413,7 @@ mod runtime {
             rows.push(
                 Row::submenu("Search All Speech Lines")
                     .detail(format!("{} total", total_entry_count()))
-                    .description("Filter all 135+ speech contexts and pain vocalizations by name."),
+                    .description("Filter all 290+ speech contexts and pain vocalizations by name."),
             );
             rows.push(
                 Row::submenu("Settings")
@@ -334,6 +421,56 @@ mod runtime {
                     .description("Voice override, speech style preset, repeat mode, and filter options."),
             );
 
+            rows
+        }
+
+        fn build_available_rows(g: &Game<'_>, s: &mut ModState, query: &str) -> Vec<Row> {
+            let ped_opt = player_handle(g).ok();
+            let auto_voice = s.config.voice_override.is_auto();
+            s.active_avail_entries.clear();
+
+            let mut rows = Vec::new();
+            rows.push(
+                Row::action("Play Random Supported Line")
+                    .description("Play a random ambient voice line confirmed available on your current ped."),
+            );
+            rows.push(
+                Row::action("Stop Speech")
+                    .description("Stop currently playing speech."),
+            );
+
+            for cat in CATEGORIES {
+                for &entry in cat.entries {
+                    if entry.is_pain() {
+                        continue;
+                    }
+                    if !matches_query(entry.label(), entry.context_name(), query) {
+                        continue;
+                    }
+                    let supported = match (auto_voice, ped_opt) {
+                        (true, Some(ped)) => entry_supported_for_ped(ped, entry),
+                        (false, _) => true,
+                        _ => false,
+                    };
+                    if !supported {
+                        continue;
+                    }
+                    s.active_avail_entries.push(entry);
+                    let mut row = Row::action(entry.label()).marked(true).detail(cat.title);
+                    if let Some(ctx) = entry.context_name() {
+                        row = row.description(format!("{} | Context: {ctx} (Ready)", cat.title));
+                    } else {
+                        row = row.description(format!("{} | Verified GTA VI context (Ready)", cat.title));
+                    }
+                    rows.push(row);
+                }
+            }
+
+            if s.active_avail_entries.is_empty() {
+                rows.push(Row::action(
+                    "No ambient speech lines found on this ped (try Pain & Effort or Voice Override)",
+                ));
+            }
             rows
         }
 
@@ -364,11 +501,9 @@ mod runtime {
                 if !matches_query(entry.label(), entry.context_name(), query) {
                     continue;
                 }
-                let supported = match (auto_voice, ped_opt, entry) {
-                    (_, _, SpeechEntry::Pain { .. }) => true,
-                    (true, Some(ped), SpeechEntry::Ambient { context, .. }) => {
-                        does_context_exist_for_ped(ped, context)
-                    }
+                let supported = match (auto_voice, ped_opt) {
+                    (_, _) if entry.is_pain() => true,
+                    (true, Some(ped)) => entry_supported_for_ped(ped, entry),
                     _ => false,
                 };
                 if auto_voice && s.config.only_supported && !supported {
@@ -387,8 +522,10 @@ mod runtime {
                     } else {
                         row = row.description(format!("Context: {ctx}"));
                     }
-                } else {
+                } else if entry.is_pain() {
                     row = row.description("Native PLAY_PAIN vocalization (supported by every ped).");
+                } else {
+                    row = row.description("Verified GTA VI partial-hash street speech context.");
                 }
                 rows.push(row);
             }
@@ -412,11 +549,9 @@ mod runtime {
                     if !matches_query(entry.label(), entry.context_name(), query) {
                         continue;
                     }
-                    let supported = match (auto_voice, ped_opt, entry) {
-                        (_, _, SpeechEntry::Pain { .. }) => true,
-                        (true, Some(ped), SpeechEntry::Ambient { context, .. }) => {
-                            does_context_exist_for_ped(ped, context)
-                        }
+                    let supported = match (auto_voice, ped_opt) {
+                        (_, _) if entry.is_pain() => true,
+                        (true, Some(ped)) => entry_supported_for_ped(ped, entry),
                         _ => false,
                     };
                     if auto_voice && s.config.only_supported && !supported {
@@ -476,7 +611,8 @@ mod runtime {
         }
 
         fn event(&mut self, g: &Game<'_>, menu: &mut Menu, event: Event) -> Result<()> {
-            let row_search_all = 3 + CATEGORIES.len();
+            let row_cats_start = 4;
+            let row_search_all = row_cats_start + CATEGORIES.len();
             let row_settings = row_search_all + 1;
 
             match event {
@@ -501,8 +637,15 @@ mod runtime {
                     2 => {
                         stop_player_speech(g, &self.state.borrow())?;
                     }
-                    r if r >= 3 && r < row_search_all => {
-                        let cat_idx = r - 3;
+                    3 => {
+                        let mut s = self.state.borrow_mut();
+                        let rows = Self::build_available_rows(g, &mut s, "");
+                        menu.push(
+                            Page::new(PAGE_AVAILABLE, "Available For This Ped", rows).with_search(),
+                        );
+                    }
+                    r if r >= row_cats_start && r < row_search_all => {
+                        let cat_idx = r - row_cats_start;
                         let mut s = self.state.borrow_mut();
                         let rows = Self::build_category_rows(g, &mut s, cat_idx, "");
                         let title = CATEGORIES[cat_idx].title;
@@ -523,6 +666,25 @@ mod runtime {
                         menu.push(Self::build_settings_page(&s));
                     }
                     _ => {}
+                },
+                Event::Selected {
+                    page: PAGE_AVAILABLE,
+                    row,
+                } => match row {
+                    0 => {
+                        let mut s = self.state.borrow_mut();
+                        play_random_any_supported(g, &mut s)?;
+                    }
+                    1 => {
+                        stop_player_speech(g, &self.state.borrow())?;
+                    }
+                    _ => {
+                        let entry_idx = row - 2;
+                        let mut s = self.state.borrow_mut();
+                        if let Some(&entry) = s.active_avail_entries.get(entry_idx) {
+                            let _ = play_entry(g, &mut s, entry)?;
+                        }
+                    }
                 },
                 Event::Selected { page, row } if page >= PAGE_CATEGORY_BASE => {
                     let cat_idx = (page - PAGE_CATEGORY_BASE) as usize;
@@ -600,6 +762,16 @@ mod runtime {
                     let cat_idx = (page - PAGE_CATEGORY_BASE) as usize;
                     let mut s = self.state.borrow_mut();
                     let rows = Self::build_category_rows(g, &mut s, cat_idx, &text);
+                    if let Some(p) = menu.page_mut() {
+                        p.set_rows(rows);
+                    }
+                }
+                Event::Search {
+                    page: PAGE_AVAILABLE,
+                    text,
+                } => {
+                    let mut s = self.state.borrow_mut();
+                    let rows = Self::build_available_rows(g, &mut s, &text);
                     if let Some(p) = menu.page_mut() {
                         p.set_rows(rows);
                     }
