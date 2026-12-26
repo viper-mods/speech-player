@@ -392,28 +392,30 @@ mod runtime {
                             .iter()
                             .filter(|&&e| entry_supported_for_ped(ped, e))
                             .count();
-                        if supported > 0 {
-                            format!("{supported}/{} avail", cat.entries.len())
-                        } else {
-                            format!("{} lines", cat.entries.len())
-                        }
+                        format!("{supported} ready")
                     } else {
                         format!("{} lines", cat.entries.len())
                     }
                 } else {
                     format!("{} lines", cat.entries.len())
                 };
-                rows.push(
-                    Row::submenu(cat.title)
-                        .detail(detail)
-                        .description(cat.subtitle),
-                );
+                let mut row = Row::submenu(cat.title)
+                    .detail(detail)
+                    .description(cat.subtitle);
+                if auto_voice {
+                    if let Some(ped) = ped_opt {
+                        if cat.entries.iter().any(|&e| entry_supported_for_ped(ped, e)) {
+                            row = row.marked(true);
+                        }
+                    }
+                }
+                rows.push(row);
             }
 
             rows.push(
                 Row::submenu("Search All Speech Lines")
                     .detail(format!("{} total", total_entry_count()))
-                    .description("Filter all 290+ speech contexts and pain vocalizations by name."),
+                    .description("Filter all verified GTA VI speech contexts and pain vocalizations by name."),
             );
             rows.push(
                 Row::submenu("Settings")
@@ -497,6 +499,9 @@ mod runtime {
                     .description("Stop currently playing speech."),
             );
 
+            // Partition so supported ("Ready") entries always appear first.
+            let mut supported_list: Vec<(SpeechEntry, bool)> = Vec::new();
+            let mut other_list: Vec<(SpeechEntry, bool)> = Vec::new();
             for &entry in cat.entries {
                 if !matches_query(entry.label(), entry.context_name(), query) {
                     continue;
@@ -509,6 +514,13 @@ mod runtime {
                 if auto_voice && s.config.only_supported && !supported {
                     continue;
                 }
+                if supported {
+                    supported_list.push((entry, true));
+                } else {
+                    other_list.push((entry, false));
+                }
+            }
+            for (entry, supported) in supported_list.into_iter().chain(other_list.into_iter()) {
                 s.active_cat_entries.push(entry);
                 let mut row = Row::action(entry.label());
                 if supported {
@@ -544,6 +556,8 @@ mod runtime {
             s.active_search_entries.clear();
 
             let mut rows = Vec::new();
+            let mut supported_list: Vec<(&'static str, SpeechEntry, bool)> = Vec::new();
+            let mut other_list: Vec<(&'static str, SpeechEntry, bool)> = Vec::new();
             for cat in CATEGORIES {
                 for &entry in cat.entries {
                     if !matches_query(entry.label(), entry.context_name(), query) {
@@ -557,16 +571,23 @@ mod runtime {
                     if auto_voice && s.config.only_supported && !supported {
                         continue;
                     }
-                    s.active_search_entries.push(entry);
-                    let mut row = Row::action(entry.label()).detail(cat.title);
                     if supported {
-                        row = row.marked(true);
+                        supported_list.push((cat.title, entry, true));
+                    } else {
+                        other_list.push((cat.title, entry, false));
                     }
-                    if let Some(ctx) = entry.context_name() {
-                        row = row.description(format!("{} | Context: {ctx}", cat.title));
-                    }
-                    rows.push(row);
                 }
+            }
+            for (cat_title, entry, supported) in supported_list.into_iter().chain(other_list.into_iter()) {
+                s.active_search_entries.push(entry);
+                let mut row = Row::action(entry.label()).detail(cat_title);
+                if supported {
+                    row = row.marked(true);
+                }
+                if let Some(ctx) = entry.context_name() {
+                    row = row.description(format!("{cat_title} | Context: {ctx}"));
+                }
+                rows.push(row);
             }
             if s.active_search_entries.is_empty() {
                 rows.push(Row::action("No matching speech lines"));

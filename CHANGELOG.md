@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.2-beta.3
+
+- Stripped all unverified legacy GTA V context names from **Confront & Provoke** (27 entries) and **Ped Conversations** (27 entries) and populated both categories exclusively with **100% verified GTA VI `1.0.2.1` `audio.rpf` speech contexts** (`PLAYER_TOO_CLOSE`, `TOO_CLOSE`, `PLAYER_FOLLOWING`, `DEFENSIVE_SHOVE`, `TALKDOWN_*`, `FINAL_WARNING`, `LAST_WARNING`, `ANTISOCIAL_BEHAVIOR_RESPONSE*`, `PROVOKED_CONFUSED`, `LAW_INTERACT_CONFRONT`, `LISTENING_*`, `PHONE_MUTTER`, `GENERIC_FOLLOWUP`, `GENERIC_SEGUE`, `WHATEVER_*`, `CAN_I_HELP_YOU`, `BLUEGILL_BARTENDER`, etc.).
+- Enabled per-category `DOES_CONTEXT_EXIST_FOR_THIS_PED` filtering by default (`only_supported = true`) with live `N ready` counts on every category row and automatic supported-first sorting so players never click silent entries.
+
 ## v0.1.2-beta.2
 
 - Added two new speech categories — **Confront & Provoke** (28 contexts covering staring, following, trespassing, personal space, shouting threats/insults, winning disputes, and confrontation reactions) and **Ped Conversations** (35 contexts covering bartender/shop/tour banter, across-the-street chat, phone-call conversations #1–#4, and ambient social chatter) — bringing the catalog to **350+ total entries across 13 categories**, all dynamically scanned per ped in **Available For This Ped**.

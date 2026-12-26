@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "viper-speech-player"
-version = "0.1.2-beta.2"
+version = "0.1.2-beta.3"
 dependencies = [
  "viper",
  "viper-rt",

@@ -27,11 +27,11 @@ pub struct ModConfig {
 impl Default for ModConfig {
     fn default() -> Self {
         Self {
-            quick_category: 0,
+            quick_category: 2, // "greet"
             speech_style: SpeechStyle::Force,
             voice_override: VoiceOverride::Auto,
             allow_repeat: true,
-            only_supported: false,
+            only_supported: true,
             pain_intensity: 50,
             notifications: true,
         }
